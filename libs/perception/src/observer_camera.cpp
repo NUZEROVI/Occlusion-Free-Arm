@@ -35,4 +35,14 @@ std::array<Eigen::Vector3d, 8> frustumCornersWorld(const ObserverCamera& cam) {
   return corners_W;
 }
 
+bool isInFrustum(const ObserverCamera& cam, const Eigen::Vector3d& p_W) {
+  const Eigen::Vector3d p_C = cam.T_W_C.inverse() * p_W;
+  const double depth = p_C.z();
+  if (depth < cam.nearDist || depth > cam.farDist) {
+    return false;
+  }
+  const double halfHeight = depth * std::tan(0.5 * cam.verticalFovRad);
+  return std::abs(p_C.y()) <= halfHeight && std::abs(p_C.x()) <= halfHeight * cam.aspect;
+}
+
 }  // namespace ofa::perception

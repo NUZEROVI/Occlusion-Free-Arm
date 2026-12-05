@@ -9,7 +9,9 @@ if(OFA_BUILD_GUI)
     CommonCore
     CommonMath
     CommonDataModel
+    FiltersCore
     FiltersSources
+    IOPLY
     RenderingCore
     RenderingOpenGL2
     RenderingAnnotation

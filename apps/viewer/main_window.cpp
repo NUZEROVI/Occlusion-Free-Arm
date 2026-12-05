@@ -1,44 +1,68 @@
 #include "main_window.h"
 
+#include <cstdio>
+
+#include <Eigen/Geometry>
 #include <QAction>
 #include <QCheckBox>
 #include <QLabel>
 #include <QStatusBar>
 #include <QToolBar>
+#include <QtGlobal>
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkAxesActor.h>
 #include <vtkCamera.h>
-#include <vtkCornerAnnotation.h>
 #include <vtkInteractorStyleTrackballCamera.h>
 #include <vtkMath.h>
 #include <vtkPlaneSource.h>
-#include <vtkPolyDataMapper.h>
+#include <vtkPolyDataNormals.h>
 #include <vtkProperty.h>
 #include <vtkRenderWindowInteractor.h>
-#include <vtkSphereSource.h>
 #include <vtkTextProperty.h>
 
 #include "ofa/geometry/grid_mesh.h"
+#include "ofa/geometry/mesh_placement.h"
 #include "ofa/geometry/pose.h"
+#include "ofa/geometry/sphere_mesh.h"
+#include "ofa/perception/surface_samples.h"
+#include "ofa/perception/visibility.h"
 #include "ofa/viz/frustum_wireframe.h"
 #include "ofa/viz/matrix_conversion.h"
 #include "ofa/viz/mesh_conversion.h"
+#include "ofa/viz/mesh_io.h"
+#include "ofa/viz/sight_lines.h"
 
 namespace ofa::viewer {
 
 namespace {
 
-// Scene in W: metres, +Z up.
+// Scene in W: metres, +Z up. The target fills a 0.3 m tall box centred here,
+// standing on the ground.
 const Eigen::Vector3d kTargetCentre_W(-0.15, 0.45, 0.15);
 constexpr double kTargetRadius = 0.15;
+
+// Stanford Bunny, written by scripts/fetch_bunny.sh. In the file +Y is up and
+// the nose points along -X. Once stood on +Z, a 90 degree turn about +Z points
+// the nose along -Y, so the observer camera sees the face and both ears.
+constexpr char kBunnyPath[] = OFA_DATA_DIR "/bun_zipper.ply";
+constexpr double kBunnyYawDeg = 90.0;
+
+// Shown instead when the bunny file is missing.
+constexpr int kTargetRings = 32;
+constexpr int kTargetSegments = 48;
 const Eigen::Vector3d kCameraEye_W(0.95, -0.55, 1.05);
 
 // 0.7 m square, 6 cm above the target. Covers both the target's top-view
-// footprint and its shadow on z = 0.36 as seen from the camera
-// (x in [-0.10, 0.27], y in [0.06, 0.41]), with at least 6 cm to spare.
+// footprint and its shadow on z = 0.36 as seen from the camera, with at least
+// 4.5 cm to spare. Shadows: bunny x in [-0.15, 0.29], y in [0.04, 0.37];
+// sphere x in [-0.10, 0.27], y in [0.06, 0.41].
 const Eigen::Vector3d kMembraneOrigin_W(-0.36, -0.02, 0.36);
 constexpr double kMembraneSide = 0.7;
 constexpr int kMembraneVerticesPerSide = 29;  // 2.5 cm spacing
+
+// Points spread over the target; about 40 % of them end up as reference points.
+constexpr int kTargetSamples = 2000;
+constexpr unsigned kSampleSeed = 1;
 
 struct PaneLayout {
   const char* title;
@@ -111,14 +135,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   addTarget();
   addMembrane();
   addObserverCamera();
+  setUpVisibility();
   createToolBar();
+  updateVisibility();
   resetViews();
 
   // A label rather than showMessage(): toolbar hover tips clear temporary messages.
   statusBar()->addWidget(new QLabel(
-      "red X, green Y, blue Z  |  axes at origin = world W, "
-      "axes in the air + frustum = observer camera C, translucent sheet = membrane  |  "
-      "drag in a pane to rotate that view, wheel: zoom",
+      "red X, green Y, blue Z  |  axes at origin: world W, axes in the air + frustum: "
+      "observer camera C  |  target red: hidden, green: visible  |  "
+      "drag: rotate a pane, wheel: zoom",
       this));
 }
 
@@ -172,19 +198,30 @@ void MainWindow::addWorldAxes() {
 }
 
 void MainWindow::addTarget() {
-  vtkNew<vtkSphereSource> sphere;
-  sphere->SetCenter(kTargetCentre_W.data());
-  sphere->SetRadius(kTargetRadius);
-  sphere->SetThetaResolution(48);
-  sphere->SetPhiResolution(32);
+  if (const auto bunny = viz::readPlyMesh(kBunnyPath)) {
+    const Eigen::Matrix3d R =
+        (Eigen::AngleAxisd(vtkMath::RadiansFromDegrees(kBunnyYawDeg), Eigen::Vector3d::UnitZ()) *
+         Eigen::AngleAxisd(vtkMath::Pi() / 2, Eigen::Vector3d::UnitX()))
+            .toRotationMatrix();
+    const Eigen::Vector3d base_W = kTargetCentre_W - kTargetRadius * Eigen::Vector3d::UnitZ();
+    target_ = geometry::placeUpright(*bunny, R, 2.0 * kTargetRadius, base_W);
+  } else {
+    qWarning("Cannot read %s, so the target is a sphere. Run scripts/fetch_bunny.sh.", kBunnyPath);
+    target_ =
+        geometry::makeSphereMesh(kTargetCentre_W, kTargetRadius, kTargetRings, kTargetSegments);
+  }
+
+  // Shared vertex normals for smooth shading. Only the drawing changes; the
+  // visibility computation keeps using target_.
+  vtkNew<vtkPolyDataNormals> normals;
+  normals->SetInputData(viz::toPolyData(target_));
+  normals->SetSplitting(false);    // smooth everywhere, no hard edges to keep
+  normals->SetConsistency(false);  // the winding is already consistent
 
   vtkNew<vtkPolyDataMapper> mapper;
-  mapper->SetInputConnection(sphere->GetOutputPort());
-
-  vtkNew<vtkActor> actor;
-  actor->SetMapper(mapper);
-  actor->GetProperty()->SetColor(0.85, 0.25, 0.25);
-  addToAllPanes(actor);
+  mapper->SetInputConnection(normals->GetOutputPort());
+  targetActor_->SetMapper(mapper);
+  addToAllPanes(targetActor_);
 }
 
 void MainWindow::addMembrane() {
@@ -233,6 +270,60 @@ void MainWindow::addObserverCamera() {
   addToAllPanes(frustumActor_);
 }
 
+void MainWindow::setUpVisibility() {
+  referencePoints_ = perception::selectReferencePoints(
+      observerCamera_, target_, perception::sampleSurface(target_, kTargetSamples, kSampleSeed));
+
+  ratioColours_->SetHueRange(0.0, 1.0 / 3.0);  // red at 0, green at 1
+  ratioColours_->SetSaturationRange(0.7, 0.7);
+  ratioColours_->SetValueRange(0.85, 0.85);
+  ratioColours_->SetTableRange(0.0, 1.0);
+  ratioColours_->Build();
+
+  ratioText_->SetMaximumFontSize(20);
+  ratioText_->GetTextProperty()->SetColor(0.95, 0.95, 0.98);
+  ratioText_->GetTextProperty()->BoldOn();
+  panes_[kObserverView]->AddViewProp(ratioText_);
+
+  // Cell scalar "clear": 0 blocked, 1 clear.
+  vtkNew<vtkLookupTable> clearColours;
+  clearColours->SetNumberOfTableValues(2);
+  clearColours->SetTableValue(0, 0.95, 0.35, 0.35);
+  clearColours->SetTableValue(1, 0.40, 0.90, 0.50);
+  clearColours->SetTableRange(0.0, 1.0);
+  sightLinesMapper_->SetLookupTable(clearColours);
+  sightLinesMapper_->SetScalarModeToUseCellData();
+  // Unsigned char scalars would otherwise be taken as colours themselves.
+  sightLinesMapper_->SetColorModeToMapScalars();
+  sightLinesMapper_->SetScalarRange(0.0, 1.0);
+
+  sightLinesActor_->SetMapper(sightLinesMapper_);
+  vtkProperty* property = sightLinesActor_->GetProperty();
+  property->SetPointSize(5.0);
+  property->SetRenderPointsAsSpheres(true);
+  property->SetOpacity(0.6);
+  property->LightingOff();
+  sightLinesActor_->SetVisibility(false);
+  addToAllPanes(sightLinesActor_);
+}
+
+void MainWindow::updateVisibility() {
+  const perception::Visibility visibility =
+      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_});
+
+  double rgb[3];
+  ratioColours_->GetColor(visibility.ratio(), rgb);
+  targetActor_->GetProperty()->SetColor(rgb);
+
+  char text[96];
+  std::snprintf(text, sizeof text, "Visible %.1f %%  (%d of %zu points)",
+                100.0 * visibility.ratio(), visibility.clearCount, referencePoints_.size());
+  ratioText_->SetText(vtkCornerAnnotation::LowerLeft, text);
+
+  sightLinesMapper_->SetInputData(viz::makeSightLines(observerCamera_.T_W_C.translation(),
+                                                      referencePoints_, visibility.clear));
+}
+
 void MainWindow::createToolBar() {
   QToolBar* toolBar = addToolBar("View");
   toolBar->setMovable(false);
@@ -249,13 +340,24 @@ void MainWindow::createToolBar() {
   frustumBox->setChecked(true);
   frustumBox->setToolTip("Show or hide the observer camera's viewing frustum");
   toolBar->addWidget(frustumBox);
-
   connect(frustumBox, &QCheckBox::toggled, this, &MainWindow::setFrustumVisible);
+
+  auto* sightLinesBox = new QCheckBox("Show sight lines", toolBar);
+  sightLinesBox->setToolTip(
+      "Lines from the observer camera to the target points it would see without the "
+      "membrane: green clear, red blocked");
+  toolBar->addWidget(sightLinesBox);
+  connect(sightLinesBox, &QCheckBox::toggled, this, &MainWindow::setSightLinesVisible);
 }
 
 void MainWindow::setFrustumVisible(bool visible) {
   frustumActor_->SetVisibility(visible);
   renderWindow_->Render();  // VTK does not redraw on property changes
+}
+
+void MainWindow::setSightLinesVisible(bool visible) {
+  sightLinesActor_->SetVisibility(visible);
+  renderWindow_->Render();
 }
 
 // Moves only the VTK view cameras; the observer camera never follows them.

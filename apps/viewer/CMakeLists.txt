@@ -6,6 +6,10 @@ add_executable(ofa_viewer
 
 set_target_properties(ofa_viewer PROPERTIES AUTOMOC ON)
 
+# Downloaded models (scripts/fetch_bunny.sh). Not needed to build; the viewer
+# falls back to a sphere when a file is missing.
+target_compile_definitions(ofa_viewer PRIVATE OFA_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+
 target_link_libraries(ofa_viewer
   PRIVATE
     ofa::geometry
@@ -18,6 +22,7 @@ target_link_libraries(ofa_viewer
     VTK::RenderingAnnotation
     VTK::RenderingFreeType
     VTK::InteractionStyle
+    VTK::FiltersCore
     VTK::FiltersSources
 )
 

@@ -22,4 +22,7 @@ struct ObserverCamera {
 // top-left, top-right, bottom-right, bottom-left as seen in the image.
 std::array<Eigen::Vector3d, 8> frustumCornersWorld(const ObserverCamera& cam);
 
+// True if p_W lies inside the frustum, its boundary included.
+bool isInFrustum(const ObserverCamera& cam, const Eigen::Vector3d& p_W);
+
 }  // namespace ofa::perception

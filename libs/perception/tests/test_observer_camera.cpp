@@ -1,10 +1,13 @@
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "ofa/perception/observer_camera.h"
 
 using ofa::perception::frustumCornersWorld;
+using ofa::perception::isInFrustum;
 using ofa::perception::ObserverCamera;
 
 namespace {
@@ -102,5 +105,55 @@ TEST(FrustumCorners, PlaneCentresLieOnViewingAxis) {
   {
     SCOPED_TRACE("far centre");
     expectVecNear(farCentre, eye + cam.farDist * viewDir);
+  }
+}
+
+namespace {
+
+ObserverCamera makeTiltedCamera() {
+  auto cam = makeSimpleCamera();
+  cam.T_W_C = Eigen::Translation3d(0.3, -1.2, 0.8) *
+              Eigen::AngleAxisd(0.7, Eigen::Vector3d(1.0, 2.0, -0.5).normalized());
+  return cam;
+}
+
+}  // namespace
+
+TEST(InFrustum, AlongTheViewingAxisOnlyBetweenNearAndFar) {
+  const auto cam = makeTiltedCamera();
+  const Eigen::Vector3d eye = cam.T_W_C.translation();
+  const Eigen::Vector3d viewDir = cam.T_W_C.linear().col(2);
+
+  EXPECT_TRUE(isInFrustum(cam, eye + 2.0 * viewDir));
+  EXPECT_FALSE(isInFrustum(cam, eye + 0.5 * viewDir));  // before the near plane
+  EXPECT_FALSE(isInFrustum(cam, eye + 3.5 * viewDir));  // past the far plane
+  EXPECT_FALSE(isInFrustum(cam, eye - 2.0 * viewDir));  // behind the camera
+}
+
+// With W = C the depth is computed exactly, so points on the planes stay on them.
+TEST(InFrustum, NearAndFarPlanesCount) {
+  const auto cam = makeSimpleCamera();
+  EXPECT_TRUE(isInFrustum(cam, {0.0, 0.0, cam.nearDist}));
+  EXPECT_TRUE(isInFrustum(cam, {0.0, 0.0, cam.farDist}));
+}
+
+// Rim points are the far-plane corners and edge midpoints. 5 % of the way to
+// the eye the cross-section shrinks to 0.95, so inner + 0.95 * (rim - centre)
+// lies on a side; 0.99 and 1.01 of that land just inside and just outside.
+// Aspect 2 makes width and height differ, so swapping them fails here.
+TEST(InFrustum, JustInsideAndOutsideTheSides) {
+  const auto cam = makeTiltedCamera();
+  const auto corners = frustumCornersWorld(cam);
+  const Eigen::Vector3d centre = (corners[4] + corners[5] + corners[6] + corners[7]) / 4.0;
+  const Eigen::Vector3d inner = centre + 0.05 * (cam.T_W_C.translation() - centre);
+
+  std::vector<Eigen::Vector3d> rim(corners.begin() + 4, corners.end());
+  for (int i = 0; i < 4; ++i) {
+    rim.push_back((corners[4 + i] + corners[4 + (i + 1) % 4]) / 2.0);
+  }
+  for (std::size_t k = 0; k < rim.size(); ++k) {
+    const Eigen::Vector3d toSide = 0.95 * (rim[k] - centre);
+    EXPECT_TRUE(isInFrustum(cam, inner + 0.99 * toSide)) << "rim point " << k;
+    EXPECT_FALSE(isInFrustum(cam, inner + 1.01 * toSide)) << "rim point " << k;
   }
 }
