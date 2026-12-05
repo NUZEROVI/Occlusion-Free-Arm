@@ -1,5 +1,14 @@
 # Poses, meshes, primitives, ray intersection. Depends on Eigen only.
-# Header-only for now; SOURCES are added when the first .cpp appears.
 ofa_add_library(geometry
-  PUBLIC_DEPS Eigen3::Eigen
+  SOURCES
+    src/pose.cpp
+  PUBLIC_DEPS
+    Eigen3::Eigen
+)
+
+ofa_add_test(geometry
+  SOURCES
+    tests/test_pose.cpp
+  DEPS
+    ofa::geometry
 )
