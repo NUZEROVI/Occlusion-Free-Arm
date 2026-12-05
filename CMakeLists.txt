@@ -23,6 +23,7 @@ message(STATUS "Eigen3 ${Eigen3_VERSION} | GUI ${OFA_BUILD_GUI} | tests ${OFA_BU
 
 add_subdirectory(libs/geometry)
 add_subdirectory(libs/perception)
+add_subdirectory(libs/sim)
 
 if(OFA_BUILD_GUI)
   add_subdirectory(libs/viz)
