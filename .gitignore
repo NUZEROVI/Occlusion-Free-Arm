@@ -6,6 +6,9 @@ build-*/
 CMakeCache.txt
 CMakeFiles/
 
+# Downloaded models (scripts/fetch_bunny.sh)
+data/
+
 # Compiled artifacts
 *.o
 *.a
