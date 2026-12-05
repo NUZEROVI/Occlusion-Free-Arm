@@ -26,6 +26,11 @@ class Membrane {
   const geometry::TriangleMesh& mesh() const { return mesh_; }
   bool isGrasped() const { return grasped_; }
 
+  // Distance from `p_W` to the nearest unpinned vertex of the current shape,
+  // or infinity if every vertex is pinned. grasp() at a TCP binds something
+  // exactly when this distance at the TCP is at most the radius.
+  double distanceToNearestFree(const Eigen::Vector3d& p_W) const;
+
   // Binds the unpinned vertices that are now within `radius` of the TCP (the
   // origin of G) and returns how many. With none in reach nothing changes and
   // the membrane stays released. Requires the membrane to be released.

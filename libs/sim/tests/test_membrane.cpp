@@ -1,3 +1,5 @@
+#include <cmath>
+#include <numeric>
 #include <set>
 #include <vector>
 
@@ -257,4 +259,47 @@ TEST(MembraneRelease, TrianglesNeverChange) {
   m.release();
 
   EXPECT_EQ(m.mesh().triangles, restSheet().triangles);
+}
+
+TEST(MembraneReach, MeasuresToTheCurrentShape) {
+  Membrane m(restSheet(), pinnedEdge());
+  EXPECT_NEAR(m.distanceToNearestFree({0.4, 0.2, 0.05}), 0.05, kTol);
+
+  ASSERT_EQ(m.grasp(kAtFreeEdge, 0.15), 6);
+  m.follow(shifted(kAtFreeEdge, {0.0, 0.0, 0.3}));
+  m.release();
+  EXPECT_NEAR(m.distanceToNearestFree({0.4, 0.2, 0.35}), 0.05, kTol);
+}
+
+TEST(MembraneReach, PinnedVerticesDoNotCount) {
+  const Membrane m(restSheet(), pinnedEdge());
+
+  EXPECT_NEAR(m.distanceToNearestFree({0.0, 0.2, 0.0}), 0.1, kTol);  // on pinned (0, 2)
+}
+
+TEST(MembraneReach, GraspBindsSomethingExactlyWhenTheNearestIsInReach) {
+  struct Case {
+    Vector3d tcp;
+    double radius;
+    bool inReach;
+  };
+  const Case cases[] = {
+      {{0.2, 0.2, 0.2}, 0.15, false},
+      {{0.2, 0.2, 0.1}, 0.15, true},
+      {{0.0, 0.2, 0.05}, 0.1, false},  // a pinned vertex is 0.05 away, the nearest free 0.112
+      {{0.05, 0.2, 0.0}, 0.06, true},
+  };
+  for (const Case& c : cases) {
+    Membrane m(restSheet(), pinnedEdge());
+    EXPECT_EQ(m.distanceToNearestFree(c.tcp) <= c.radius, c.inReach) << c.tcp.transpose();
+    EXPECT_EQ(m.grasp(fingersDownAt(c.tcp), c.radius) > 0, c.inReach) << c.tcp.transpose();
+  }
+}
+
+TEST(MembraneReach, WithEveryVertexPinnedNothingIsInReach) {
+  std::vector<int> all(kSide * kSide);
+  std::iota(all.begin(), all.end(), 0);
+  const Membrane m(restSheet(), all);
+
+  EXPECT_TRUE(std::isinf(m.distanceToNearestFree({0.2, 0.2, 0.0})));
 }
