@@ -55,6 +55,7 @@ class MainWindow : public QMainWindow {
   void setSightLinesVisible(bool visible);
   void updateVisibility();  // does not render
   void resetViews();        // does not render
+  void updateGripperHint();  // does not render
   void toggleGrasp();
   void stepGripper();  // one timer tick while a move key is held
 
@@ -77,6 +78,7 @@ class MainWindow : public QMainWindow {
   vtkSmartPointer<vtkPolyData> membranePolyData_;  // points rewritten as the membrane moves
   vtkNew<vtkPolyDataMapper> gripperMapper_;
   vtkNew<vtkActor> gripperActor_;
+  vtkNew<vtkCornerAnnotation> gripperText_;
 
   QSet<int> heldKeys_;  // move keys now held down
   QTimer gripperTimer_;
