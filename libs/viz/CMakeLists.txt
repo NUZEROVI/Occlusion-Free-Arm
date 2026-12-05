@@ -3,6 +3,7 @@ ofa_add_library(viz
   SOURCES
     src/matrix_conversion.cpp
     src/frustum_wireframe.cpp
+    src/mesh_conversion.cpp
   PUBLIC_DEPS
     ofa::geometry
     VTK::CommonCore
@@ -14,6 +15,7 @@ ofa_add_test(viz
   SOURCES
     tests/test_matrix_conversion.cpp
     tests/test_frustum_wireframe.cpp
+    tests/test_mesh_conversion.cpp
   DEPS
     ofa::viz
 )
