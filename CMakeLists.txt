@@ -21,9 +21,6 @@ endif()
 
 message(STATUS "Eigen3 ${Eigen3_VERSION} | GUI ${OFA_BUILD_GUI} | tests ${OFA_BUILD_TESTS}")
 
-# ---------------------------------------------------------------------------
-# Modules. Order follows the dependency graph in docs/ARCHITECTURE.md.
-# ---------------------------------------------------------------------------
 add_subdirectory(libs/geometry)
 add_subdirectory(libs/perception)
 

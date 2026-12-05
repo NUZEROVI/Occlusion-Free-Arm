@@ -1,12 +1,17 @@
 #pragma once
 
+#include <array>
+
 #include <QMainWindow>
 #include <vtkActor.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkNew.h>
 #include <vtkRenderer.h>
 
+#include "ofa/geometry/triangle_mesh.h"
 #include "ofa/perception/observer_camera.h"
+
+class vtkProp;
 
 namespace ofa::viewer {
 
@@ -17,23 +22,26 @@ class MainWindow : public QMainWindow {
   explicit MainWindow(QWidget* parent = nullptr);
 
  private:
+  // The same scene from four view cameras, one pane per quarter of the window.
+  enum Pane { kOverview, kObserverView, kTopView, kSideView, kPaneCount };
+
+  void setUpPanes();
+  void addToAllPanes(vtkProp* prop);
   void addGroundGrid();
   void addWorldAxes();
   void addTarget();
+  void addMembrane();
   void addObserverCamera();
-  void setInitialView();
   void createToolBar();
-
-  // Display only: hides or shows the frustum lines. The observer camera
-  // itself is unchanged, so later visibility results are not affected.
   void setFrustumVisible(bool visible);
+  void resetViews();  // does not render
 
-  // The one definition of the observer camera. Drawing (now) and the
-  // visibility computation (M3) both read it; VTK never redefines it.
+  // Single sources for both drawing and the visibility computation.
   perception::ObserverCamera observerCamera_;
+  geometry::TriangleMesh membrane_;
 
   vtkNew<vtkGenericOpenGLRenderWindow> renderWindow_;
-  vtkNew<vtkRenderer> renderer_;
+  std::array<vtkNew<vtkRenderer>, kPaneCount> panes_;
   vtkNew<vtkActor> frustumActor_;
 };
 

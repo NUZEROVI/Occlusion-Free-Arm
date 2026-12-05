@@ -1,50 +1,105 @@
 #include "main_window.h"
 
+#include <QAction>
 #include <QCheckBox>
+#include <QLabel>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QVTKOpenGLNativeWidget.h>
-#include <vtkActor.h>
 #include <vtkAxesActor.h>
 #include <vtkCamera.h>
+#include <vtkCornerAnnotation.h>
 #include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkMath.h>
 #include <vtkPlaneSource.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkRenderWindowInteractor.h>
 #include <vtkSphereSource.h>
+#include <vtkTextProperty.h>
 
+#include "ofa/geometry/grid_mesh.h"
 #include "ofa/geometry/pose.h"
 #include "ofa/viz/frustum_wireframe.h"
 #include "ofa/viz/matrix_conversion.h"
+#include "ofa/viz/mesh_conversion.h"
 
 namespace ofa::viewer {
 
 namespace {
 
-// M0 scene in world frame W (metres, +Z up). Same numbers as the notes figure.
+// Scene in W: metres, +Z up.
 const Eigen::Vector3d kTargetCentre_W(-0.15, 0.45, 0.15);
 constexpr double kTargetRadius = 0.15;
 const Eigen::Vector3d kCameraEye_W(0.95, -0.55, 1.05);
+
+// 0.7 m square, 6 cm above the target. Covers both the target's top-view
+// footprint and its shadow on z = 0.36 as seen from the camera
+// (x in [-0.10, 0.27], y in [0.06, 0.41]), with at least 6 cm to spare.
+const Eigen::Vector3d kMembraneOrigin_W(-0.36, -0.02, 0.36);
+constexpr double kMembraneSide = 0.7;
+constexpr int kMembraneVerticesPerSide = 29;  // 2.5 cm spacing
+
+struct PaneLayout {
+  const char* title;
+  double viewport[4];  // xmin, ymin, xmax, ymax as window fractions, origin bottom-left
+  double shade;        // added to the background so neighbouring panes stand apart
+};
+
+// Indexed by MainWindow::Pane.
+constexpr PaneLayout kPaneLayout[] = {
+    {"Overview", {0.0, 0.5, 0.5, 1.0}, 0.0},
+    {"Observer camera", {0.5, 0.5, 1.0, 1.0}, 0.035},
+    {"Top", {0.0, 0.0, 0.5, 0.5}, 0.035},
+    {"Side (looking along +Y)", {0.5, 0.0, 1.0, 0.5}, 0.0},
+};
+
+// What the free views frame at reset: the membrane, the target and the camera eye.
+constexpr double kViewBounds[6] = {-0.4, 1.0, -0.6, 0.7, 0.0, 1.1};
+
+void orbitFrom(vtkRenderer* pane, const Eigen::Vector3d& direction,
+               const Eigen::Vector3d& viewUp) {
+  vtkCamera* camera = pane->GetActiveCamera();
+  camera->SetFocalPoint(0.0, 0.0, 0.0);
+  camera->SetPosition(direction.normalized().data());
+  camera->SetViewUp(viewUp.data());
+  pane->ResetCamera(kViewBounds);   // keeps the direction
+  pane->ResetCameraClippingRange();  // from all props, not just kViewBounds
+}
+
+// Puts the pane's view camera at the observer camera. Dragging in the pane
+// moves only the view; the observer camera itself never moves.
+void lookThrough(vtkRenderer* pane, const perception::ObserverCamera& observer) {
+  const Eigen::Vector3d eye = observer.T_W_C.translation();
+  const Eigen::Vector3d forward = observer.T_W_C.linear().col(2);  // +Z_C
+  const Eigen::Vector3d down = observer.T_W_C.linear().col(1);     // +Y_C, image down
+  // Focus at the target's depth so that dragging orbits around the target.
+  const Eigen::Vector3d focus = eye + (kTargetCentre_W - eye).dot(forward) * forward;
+
+  vtkCamera* camera = pane->GetActiveCamera();
+  camera->SetPosition(eye.data());
+  camera->SetFocalPoint(focus.data());
+  camera->SetViewUp((-down).eval().data());
+  // Both are vertical angles; the horizontal extent follows the pane's shape.
+  camera->SetViewAngle(vtkMath::DegreesFromRadians(observer.verticalFovRad));
+  pane->ResetCameraClippingRange();
+}
 
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setWindowTitle("Occlusion-Free Arm");
 
-  // Qt side: the widget that hosts VTK's OpenGL drawing.
-  auto* vtkWidget = new QVTKOpenGLNativeWidget(this);  // owned by this window
+  auto* vtkWidget = new QVTKOpenGLNativeWidget(this);
   vtkWidget->setRenderWindow(renderWindow_);
   setCentralWidget(vtkWidget);
 
-  // VTK side: render window -> renderer -> actors.
-  renderWindow_->AddRenderer(renderer_);
-  renderer_->SetBackground(0.10, 0.11, 0.14);
+  setUpPanes();
 
-  vtkNew<vtkInteractorStyleTrackballCamera> style;  // left drag rotates the VIEW
+  // Acts on whichever pane is under the mouse.
+  vtkNew<vtkInteractorStyleTrackballCamera> style;
   renderWindow_->GetInteractor()->SetInteractorStyle(style);
 
-  // The observer camera: placed with lookAt, aimed at the target.
   observerCamera_.T_W_C = geometry::lookAt(kCameraEye_W, kTargetCentre_W);
   observerCamera_.verticalFovRad = 0.5;
   observerCamera_.aspect = 4.0 / 3.0;
@@ -54,14 +109,41 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   addGroundGrid();
   addWorldAxes();
   addTarget();
+  addMembrane();
   addObserverCamera();
-  setInitialView();
   createToolBar();
+  resetViews();
 
-  statusBar()->showMessage(
-      "M0 scene  |  red X, green Y, blue Z  |  axes at origin = world W, "
-      "axes in the air + frustum = observer camera C  |  "
-      "left-drag: rotate view, wheel: zoom");
+  // A label rather than showMessage(): toolbar hover tips clear temporary messages.
+  statusBar()->addWidget(new QLabel(
+      "red X, green Y, blue Z  |  axes at origin = world W, "
+      "axes in the air + frustum = observer camera C, translucent sheet = membrane  |  "
+      "drag in a pane to rotate that view, wheel: zoom",
+      this));
+}
+
+void MainWindow::setUpPanes() {
+  static_assert(std::size(kPaneLayout) == kPaneCount);
+  for (int i = 0; i < kPaneCount; ++i) {
+    const PaneLayout& layout = kPaneLayout[i];
+    vtkRenderer* pane = panes_[i];
+    const double* v = layout.viewport;
+    pane->SetViewport(v[0], v[1], v[2], v[3]);
+    pane->SetBackground(0.10 + layout.shade, 0.11 + layout.shade, 0.14 + layout.shade);
+    renderWindow_->AddRenderer(pane);
+
+    vtkNew<vtkCornerAnnotation> title;
+    title->SetText(vtkCornerAnnotation::UpperLeft, layout.title);
+    title->SetMaximumFontSize(15);
+    title->GetTextProperty()->SetColor(0.85, 0.86, 0.92);
+    pane->AddViewProp(title);
+  }
+}
+
+void MainWindow::addToAllPanes(vtkProp* prop) {
+  for (auto& pane : panes_) {
+    pane->AddViewProp(prop);
+  }
 }
 
 void MainWindow::addGroundGrid() {
@@ -79,14 +161,14 @@ void MainWindow::addGroundGrid() {
   actor->GetProperty()->SetRepresentationToWireframe();
   actor->GetProperty()->SetColor(0.30, 0.32, 0.38);
   actor->GetProperty()->LightingOff();
-  renderer_->AddActor(actor);
+  addToAllPanes(actor);
 }
 
 void MainWindow::addWorldAxes() {
-  vtkNew<vtkAxesActor> axes;  // red X, green Y, blue Z at the origin of W
+  vtkNew<vtkAxesActor> axes;
   axes->SetTotalLength(0.3, 0.3, 0.3);
   axes->AxisLabelsOff();
-  renderer_->AddActor(axes);
+  addToAllPanes(axes);
 }
 
 void MainWindow::addTarget() {
@@ -101,20 +183,44 @@ void MainWindow::addTarget() {
 
   vtkNew<vtkActor> actor;
   actor->SetMapper(mapper);
-  actor->GetProperty()->SetColor(0.85, 0.25, 0.25);  // red: not visible yet
-  renderer_->AddActor(actor);
+  actor->GetProperty()->SetColor(0.85, 0.25, 0.25);
+  addToAllPanes(actor);
+}
+
+void MainWindow::addMembrane() {
+  geometry::GridSpec spec;
+  spec.origin = kMembraneOrigin_W;
+  spec.sideU = Eigen::Vector3d(kMembraneSide, 0.0, 0.0);
+  spec.sideV = Eigen::Vector3d(0.0, kMembraneSide, 0.0);
+  spec.countU = kMembraneVerticesPerSide;
+  spec.countV = kMembraneVerticesPerSide;
+  membrane_ = geometry::makeGridMesh(spec);
+
+  vtkNew<vtkPolyDataMapper> mapper;
+  mapper->SetInputData(viz::toPolyData(membrane_));
+
+  vtkNew<vtkActor> actor;
+  actor->SetMapper(mapper);
+  vtkProperty* property = actor->GetProperty();
+  property->SetColor(0.56, 0.50, 0.86);
+  property->SetOpacity(0.6);
+  property->EdgeVisibilityOn();
+  property->SetEdgeColor(0.42, 0.37, 0.72);
+  addToAllPanes(actor);
 }
 
 void MainWindow::addObserverCamera() {
-  // Axes of C. The actor itself sits at the origin; its user matrix T_W_C
-  // moves it, exactly like p_W = T_W_C * p_C.
   vtkNew<vtkAxesActor> axes;
   axes->SetTotalLength(0.2, 0.2, 0.2);
   axes->AxisLabelsOff();
   axes->SetUserMatrix(viz::toVtkMatrix(observerCamera_.T_W_C));
-  renderer_->AddActor(axes);
+  // Left out of the observer's own pane: the axes sit at its eye and would cover the image.
+  for (int i = 0; i < kPaneCount; ++i) {
+    if (i != kObserverView) {
+      panes_[i]->AddViewProp(axes);
+    }
+  }
 
-  // Frustum: corners come from perception, VTK only draws the lines.
   vtkNew<vtkPolyDataMapper> mapper;
   mapper->SetInputData(viz::makeFrustumWireframe(
       observerCamera_.T_W_C.translation(),
@@ -124,14 +230,22 @@ void MainWindow::addObserverCamera() {
   frustumActor_->GetProperty()->SetColor(0.75, 0.78, 0.88);
   frustumActor_->GetProperty()->SetLineWidth(1.5);
   frustumActor_->GetProperty()->LightingOff();
-  renderer_->AddActor(frustumActor_);
+  addToAllPanes(frustumActor_);
 }
 
 void MainWindow::createToolBar() {
   QToolBar* toolBar = addToolBar("View");
   toolBar->setMovable(false);
 
-  auto* frustumBox = new QCheckBox("Show frustum", toolBar);  // owned by the toolbar
+  QAction* reset = toolBar->addAction("Reset views");
+  reset->setToolTip("Put every pane back to its starting view");
+  connect(reset, &QAction::triggered, this, [this] {
+    resetViews();
+    renderWindow_->Render();
+  });
+  toolBar->addSeparator();
+
+  auto* frustumBox = new QCheckBox("Show frustum", toolBar);
   frustumBox->setChecked(true);
   frustumBox->setToolTip("Show or hide the observer camera's viewing frustum");
   toolBar->addWidget(frustumBox);
@@ -141,16 +255,16 @@ void MainWindow::createToolBar() {
 
 void MainWindow::setFrustumVisible(bool visible) {
   frustumActor_->SetVisibility(visible);
-  renderWindow_->Render();  // VTK redraws only when asked
+  renderWindow_->Render();  // VTK does not redraw on property changes
 }
 
-void MainWindow::setInitialView() {
-  // VTK's view camera: where YOU look from. Unrelated to the observer camera.
-  vtkCamera* view = renderer_->GetActiveCamera();
-  view->SetFocalPoint(0.0, 0.2, 0.3);
-  view->SetPosition(0.0 + 3.0 * 0.871, 0.2 + 3.0 * 0.317, 0.3 + 3.0 * 0.375);
-  view->SetViewUp(0.0, 0.0, 1.0);
-  renderer_->ResetCamera();  // keep the direction, fit everything in view
+// Moves only the VTK view cameras; the observer camera never follows them.
+void MainWindow::resetViews() {
+  // azimuth 20 deg, elevation 22 deg
+  orbitFrom(panes_[kOverview], Eigen::Vector3d(0.871, 0.317, 0.375), Eigen::Vector3d::UnitZ());
+  lookThrough(panes_[kObserverView], observerCamera_);
+  orbitFrom(panes_[kTopView], Eigen::Vector3d::UnitZ(), Eigen::Vector3d::UnitY());
+  orbitFrom(panes_[kSideView], -Eigen::Vector3d::UnitY(), Eigen::Vector3d::UnitZ());
 }
 
 }  // namespace ofa::viewer

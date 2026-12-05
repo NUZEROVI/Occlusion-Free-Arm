@@ -20,8 +20,7 @@ void expectVecNear(const Eigen::Vector3d& actual,
   EXPECT_NEAR(actual.z(), expected.z(), tol);
 }
 
-// 90 deg vertical FOV, aspect 2, near 1, far 3.
-// tan(45 deg) = 1, so on the near plane: half-height 1, half-width 2.
+// tan(45 deg) = 1: on the near plane, half-height 1 and half-width 2.
 ObserverCamera makeSimpleCamera() {
   ObserverCamera cam;
   cam.verticalFovRad = kPi / 2.0;
@@ -33,8 +32,6 @@ ObserverCamera makeSimpleCamera() {
 
 }  // namespace
 
-// Camera at the world origin, axes aligned with W.
-// Remember: +Y_C points DOWN in the image, so "top" corners have y = -h.
 TEST(FrustumCorners, IdentityPoseNearPlane) {
   const auto corners = frustumCornersWorld(makeSimpleCamera());
 
@@ -56,8 +53,6 @@ TEST(FrustumCorners, IdentityPoseNearPlane) {
   }
 }
 
-// Similar triangles: with the camera at the origin, each far corner is the
-// matching near corner scaled by farDist / nearDist.
 TEST(FrustumCorners, IdentityPoseFarPlaneIsScaledNearPlane) {
   const auto cam = makeSimpleCamera();
   const auto corners = frustumCornersWorld(cam);
@@ -69,24 +64,20 @@ TEST(FrustumCorners, IdentityPoseFarPlaneIsScaledNearPlane) {
   }
 }
 
-// Camera 1 m above the ground, looking straight down (-Z_W).
-// T_W_C = translation (0, 0, 1) * rotation of 180 deg about X:
-//   X_C -> +X_W,  Y_C -> -Y_W,  Z_C -> -Z_W
+// 1 m above the origin looking down: X_C = +X_W, Y_C = -Y_W, Z_C = -Z_W.
 TEST(FrustumCorners, LookingDownFromAbove) {
   auto cam = makeSimpleCamera();
-  cam.nearDist = 0.5;  // half-height 0.5, half-width 1.0 on the near plane
+  cam.nearDist = 0.5;  // near plane: half-height 0.5, half-width 1.0
   cam.T_W_C = Eigen::Translation3d(0.0, 0.0, 1.0) *
               Eigen::AngleAxisd(kPi, Eigen::Vector3d::UnitX());
 
   const auto corners = frustumCornersWorld(cam);
 
-  // Near top-left in C is (-1.0, -0.5, 0.5); work out the world point by hand.
+  // Near top-left in C is (-1.0, -0.5, 0.5).
   SCOPED_TRACE("near top-left");
   expectVecNear(corners[0], {-1.0, 0.5, 0.5});
 }
 
-// For any pose: the centre of the near plane lies nearDist in front of the
-// camera, and the centre of the far plane lies farDist in front of it.
 TEST(FrustumCorners, PlaneCentresLieOnViewingAxis) {
   auto cam = makeSimpleCamera();
   cam.T_W_C = Eigen::Translation3d(0.3, -1.2, 0.8) *

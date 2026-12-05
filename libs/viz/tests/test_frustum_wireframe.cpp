@@ -16,7 +16,7 @@ namespace {
 std::array<Eigen::Vector3d, 8> makeCorners() {
   std::array<Eigen::Vector3d, 8> c;
   for (int i = 0; i < 8; ++i) {
-    c[i] = Eigen::Vector3d(i, 10.0 * i, 100.0 * i);  // distinct, easy to recognise
+    c[i] = Eigen::Vector3d(i, 10.0 * i, 100.0 * i);
   }
   return c;
 }
