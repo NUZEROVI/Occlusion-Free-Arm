@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ofa/geometry/grid_mesh.h"
 #include "ofa/geometry/pose.h"
 #include "ofa/geometry/sphere_mesh.h"
 #include "ofa/perception/visibility.h"
@@ -10,10 +11,12 @@
 using ofa::geometry::makeSphereMesh;
 using ofa::geometry::TriangleMesh;
 using ofa::perception::isInFrustum;
+using ofa::perception::measureVisibility;
 using ofa::perception::ObserverCamera;
 using ofa::perception::sampleSurface;
 using ofa::perception::selectReferencePoints;
 using ofa::perception::SurfaceSample;
+using ofa::perception::Visibility;
 
 namespace {
 
@@ -158,4 +161,137 @@ TEST(ReferencePoints, OnlyThePartInsideANarrowFrustum) {
   for (const auto& p : narrow) {
     EXPECT_TRUE(isInFrustum(narrowCam, p));
   }
+}
+
+namespace {
+
+// Rectangle facing the camera, `depth` in front of the eye along +Z_C (behind
+// it if negative), covering x_C in [x0, x1] and y_C in [y0, y1] at that depth.
+struct Cover {
+  double depth, x0, x1, y0, y1;
+};
+
+TriangleMesh coverMesh(const ObserverCamera& cam, const Cover& c) {
+  const Eigen::Matrix3d R = cam.T_W_C.linear();
+  ofa::geometry::GridSpec spec;
+  spec.origin = cam.T_W_C * Eigen::Vector3d(c.x0, c.y0, c.depth);
+  spec.sideU = (c.x1 - c.x0) * R.col(0);
+  spec.sideV = (c.y1 - c.y0) * R.col(1);
+  spec.countU = 5;  // several triangles, so rays also cross shared edges and diagonals
+  spec.countV = 5;
+  return ofa::geometry::makeGridMesh(spec);
+}
+
+// Independent of the triangles: where the segment crosses the cover's plane.
+bool coverBlocks(const ObserverCamera& cam, const Cover& c, const Eigen::Vector3d& p_W) {
+  const Eigen::Vector3d p_C = cam.T_W_C.inverse() * p_W;
+  const double t = c.depth / p_C.z();
+  if (!(t > 0.0 && t < 1.0)) {
+    return false;
+  }
+  const double x = t * p_C.x();
+  const double y = t * p_C.y();
+  return x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1;
+}
+
+// Reference points on a sphere seen from kEye, built once for the suite. The
+// sphere is about 1.9 m away and 0.08 rad in radius, so at depth 1 m it spans
+// about x_C, y_C in [-0.08, 0.08].
+class MeasureVisibility : public ::testing::Test {
+ protected:
+  static void SetUpTestSuite() {
+    const Eigen::Vector3d centre(-0.15, 0.45, 0.15);
+    const auto target = makeSphereMesh(centre, 0.15, 8, 12);
+    cam_ = cameraLookingAt(centre);
+    points_ = selectReferencePoints(cam_, target, sampleSurface(target, 1500, 21));
+  }
+
+  static ObserverCamera cam_;
+  static std::vector<Eigen::Vector3d> points_;
+};
+
+ObserverCamera MeasureVisibility::cam_;
+std::vector<Eigen::Vector3d> MeasureVisibility::points_;
+
+}  // namespace
+
+TEST_F(MeasureVisibility, NothingInTheWayAllClear) {
+  ASSERT_GT(points_.size(), 400u);
+
+  const Visibility none = measureVisibility(cam_, points_, {});
+  EXPECT_EQ(none.clearCount, static_cast<int>(points_.size()));
+  EXPECT_DOUBLE_EQ(none.ratio(), 1.0);
+  ASSERT_EQ(none.clear.size(), points_.size());
+  for (std::uint8_t c : none.clear) {
+    EXPECT_EQ(c, 1);
+  }
+
+  const TriangleMesh aside = coverMesh(cam_, {1.0, 0.3, 0.6, -0.2, 0.2});
+  EXPECT_DOUBLE_EQ(measureVisibility(cam_, points_, {&aside}).ratio(), 1.0);
+}
+
+TEST_F(MeasureVisibility, ACoverAcrossTheViewBlocksAll) {
+  const TriangleMesh cover = coverMesh(cam_, {1.0, -0.2, 0.2, -0.2, 0.2});
+  const Visibility v = measureVisibility(cam_, points_, {&cover});
+  EXPECT_EQ(v.clearCount, 0);
+  EXPECT_DOUBLE_EQ(v.ratio(), 0.0);
+}
+
+// Only what lies between the eye and the point counts.
+TEST_F(MeasureVisibility, CoverBehindTheTargetOrTheEyeBlocksNothing) {
+  const TriangleMesh behindTarget = coverMesh(cam_, {2.5, -0.5, 0.5, -0.5, 0.5});
+  const TriangleMesh behindEye = coverMesh(cam_, {-1.0, -0.5, 0.5, -0.5, 0.5});
+  EXPECT_DOUBLE_EQ(measureVisibility(cam_, points_, {&behindTarget}).ratio(), 1.0);
+  EXPECT_DOUBLE_EQ(measureVisibility(cam_, points_, {&behindEye}).ratio(), 1.0);
+}
+
+TEST_F(MeasureVisibility, PartialCoversAgreeWithThePlaneCalculation) {
+  const struct {
+    const char* name;
+    Cover cover;
+  } cases[] = {
+      {"left half", {1.0, -0.2, 0.0, -0.2, 0.2}},
+      {"top strip", {1.0, -0.2, 0.2, -0.2, -0.04}},
+      {"small square in the middle", {1.0, -0.04, 0.04, -0.04, 0.04}},
+      {"bottom-right corner, nearer the eye", {0.4, 0.01, 0.2, 0.01, 0.2}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    const TriangleMesh mesh = coverMesh(cam_, c.cover);
+    const Visibility v = measureVisibility(cam_, points_, {&mesh});
+
+    int clear = 0;
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+      const bool expectClear = !coverBlocks(cam_, c.cover, points_[k]);
+      EXPECT_EQ(v.clear[k] == 1, expectClear) << "point " << k;
+      clear += expectClear ? 1 : 0;
+    }
+    EXPECT_EQ(v.clearCount, clear);
+    EXPECT_GT(v.ratio(), 0.05);
+    EXPECT_LT(v.ratio(), 0.95);
+  }
+}
+
+TEST_F(MeasureVisibility, BlockedIfAnyOccluderBlocks) {
+  const Cover left{1.0, -0.2, 0.0, -0.2, 0.2};
+  const Cover top{1.2, -0.2, 0.2, -0.2, -0.04};
+  const TriangleMesh leftMesh = coverMesh(cam_, left);
+  const TriangleMesh topMesh = coverMesh(cam_, top);
+
+  const Visibility both = measureVisibility(cam_, points_, {&leftMesh, &topMesh});
+  const Visibility onlyLeft = measureVisibility(cam_, points_, {&leftMesh});
+  const Visibility onlyTop = measureVisibility(cam_, points_, {&topMesh});
+  for (std::size_t k = 0; k < points_.size(); ++k) {
+    EXPECT_EQ(both.clear[k], onlyLeft.clear[k] & onlyTop.clear[k]) << "point " << k;
+  }
+  EXPECT_LT(both.clearCount, onlyLeft.clearCount);
+  EXPECT_LT(both.clearCount, onlyTop.clearCount);
+}
+
+TEST(MeasureVisibilityEmpty, NoReferencePointsGiveRatioZero) {
+  const ObserverCamera cam;
+  const Visibility v = measureVisibility(cam, {}, {});
+  EXPECT_TRUE(v.clear.empty());
+  EXPECT_EQ(v.clearCount, 0);
+  EXPECT_EQ(v.ratio(), 0.0);
 }

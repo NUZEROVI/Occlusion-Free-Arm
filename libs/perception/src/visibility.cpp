@@ -46,4 +46,28 @@ std::vector<Eigen::Vector3d> selectReferencePoints(const ObserverCamera& cam,
   return points;
 }
 
+double Visibility::ratio() const {
+  return clear.empty() ? 0.0 : static_cast<double>(clearCount) / static_cast<double>(clear.size());
+}
+
+Visibility measureVisibility(const ObserverCamera& cam,
+                             const std::vector<Eigen::Vector3d>& referencePoints,
+                             const std::vector<const geometry::TriangleMesh*>& occluders) {
+  const Eigen::Vector3d eye = cam.T_W_C.translation();
+  Visibility result;
+  result.clear.reserve(referencePoints.size());
+  for (const Eigen::Vector3d& p : referencePoints) {
+    bool blocked = false;
+    for (const geometry::TriangleMesh* occluder : occluders) {
+      if (segmentHitsMesh(eye, p, *occluder)) {
+        blocked = true;
+        break;
+      }
+    }
+    result.clear.push_back(blocked ? 0 : 1);
+    result.clearCount += blocked ? 0 : 1;
+  }
+  return result;
+}
+
 }  // namespace ofa::perception

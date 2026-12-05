@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include <Eigen/Core>
@@ -19,5 +20,20 @@ namespace ofa::perception {
 std::vector<Eigen::Vector3d> selectReferencePoints(const ObserverCamera& cam,
                                                    const geometry::TriangleMesh& target,
                                                    const std::vector<SurfaceSample>& samples);
+
+struct Visibility {
+  std::vector<std::uint8_t> clear;  // per reference point: 1 if nothing is in the way
+  int clearCount = 0;
+
+  // Share of the reference points that are clear; 0 when there are none.
+  double ratio() const;
+};
+
+// A reference point is blocked if a triangle of any occluder crosses the
+// segment from the eye to it, both ends excluded. The target is not passed as
+// an occluder: selectReferencePoints() has already removed what it hides.
+Visibility measureVisibility(const ObserverCamera& cam,
+                             const std::vector<Eigen::Vector3d>& referencePoints,
+                             const std::vector<const geometry::TriangleMesh*>& occluders);
 
 }  // namespace ofa::perception
