@@ -4,17 +4,24 @@
 #include <vector>
 
 #include <Eigen/Core>
+#include <QElapsedTimer>
 #include <QMainWindow>
+#include <QSet>
+#include <QTimer>
 #include <vtkActor.h>
 #include <vtkCornerAnnotation.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkLookupTable.h>
 #include <vtkNew.h>
+#include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkRenderer.h>
+#include <vtkSmartPointer.h>
 
+#include "ofa/geometry/pose.h"
 #include "ofa/geometry/triangle_mesh.h"
 #include "ofa/perception/observer_camera.h"
+#include "ofa/sim/membrane.h"
 
 class vtkProp;
 
@@ -26,6 +33,10 @@ class MainWindow : public QMainWindow {
  public:
   explicit MainWindow(QWidget* parent = nullptr);
 
+ protected:
+  // Takes the gripper keys before the VTK widget sees them.
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
  private:
   // The same scene from four view cameras, one pane per quarter of the window.
   enum Pane { kOverview, kObserverView, kTopView, kSideView, kPaneCount };
@@ -36,6 +47,7 @@ class MainWindow : public QMainWindow {
   void addWorldAxes();
   void addTarget();
   void addMembrane();
+  void addGripper();
   void addObserverCamera();
   void setUpVisibility();
   void createToolBar();
@@ -43,11 +55,14 @@ class MainWindow : public QMainWindow {
   void setSightLinesVisible(bool visible);
   void updateVisibility();  // does not render
   void resetViews();        // does not render
+  void toggleGrasp();
+  void stepGripper();  // one timer tick while a move key is held
 
   // Single sources for both drawing and the visibility computation.
   perception::ObserverCamera observerCamera_;
   geometry::TriangleMesh target_;
-  geometry::TriangleMesh membrane_;
+  sim::Membrane membrane_;
+  geometry::Pose T_W_G_ = geometry::Pose::Identity();  // the gripper; moved by the keyboard
   // Fixed while the observer camera and the target stay where they are.
   std::vector<Eigen::Vector3d> referencePoints_;
 
@@ -59,6 +74,13 @@ class MainWindow : public QMainWindow {
   vtkNew<vtkCornerAnnotation> ratioText_;
   vtkNew<vtkPolyDataMapper> sightLinesMapper_;
   vtkNew<vtkActor> sightLinesActor_;
+  vtkSmartPointer<vtkPolyData> membranePolyData_;  // points rewritten as the membrane moves
+  vtkNew<vtkPolyDataMapper> gripperMapper_;
+  vtkNew<vtkActor> gripperActor_;
+
+  QSet<int> heldKeys_;  // move keys now held down
+  QTimer gripperTimer_;
+  QElapsedTimer sinceLastStep_;
 };
 
 }  // namespace ofa::viewer
