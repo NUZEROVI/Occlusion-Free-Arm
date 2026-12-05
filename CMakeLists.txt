@@ -29,4 +29,5 @@ add_subdirectory(libs/perception)
 
 if(OFA_BUILD_GUI)
   add_subdirectory(libs/viz)
+  add_subdirectory(apps/viewer)
 endif()
