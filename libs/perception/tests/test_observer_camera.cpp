@@ -1,0 +1,115 @@
+#include <cmath>
+
+#include <gtest/gtest.h>
+
+#include "ofa/perception/observer_camera.h"
+
+using ofa::perception::frustumCornersWorld;
+using ofa::perception::ObserverCamera;
+
+namespace {
+
+constexpr double kTol = 1e-12;
+constexpr double kPi = 3.14159265358979323846;
+
+void expectVecNear(const Eigen::Vector3d& actual,
+                   const Eigen::Vector3d& expected,
+                   double tol = kTol) {
+  EXPECT_NEAR(actual.x(), expected.x(), tol);
+  EXPECT_NEAR(actual.y(), expected.y(), tol);
+  EXPECT_NEAR(actual.z(), expected.z(), tol);
+}
+
+// 90 deg vertical FOV, aspect 2, near 1, far 3.
+// tan(45 deg) = 1, so on the near plane: half-height 1, half-width 2.
+ObserverCamera makeSimpleCamera() {
+  ObserverCamera cam;
+  cam.verticalFovRad = kPi / 2.0;
+  cam.aspect = 2.0;
+  cam.nearDist = 1.0;
+  cam.farDist = 3.0;
+  return cam;
+}
+
+}  // namespace
+
+// Camera at the world origin, axes aligned with W.
+// Remember: +Y_C points DOWN in the image, so "top" corners have y = -h.
+TEST(FrustumCorners, IdentityPoseNearPlane) {
+  const auto corners = frustumCornersWorld(makeSimpleCamera());
+
+  {
+    SCOPED_TRACE("near top-left");
+    expectVecNear(corners[0], {-2.0, -1.0, 1.0});
+  }
+  {
+    SCOPED_TRACE("near top-right");
+    expectVecNear(corners[1], {2.0, -1.0, 1.0});
+  }
+  {
+    SCOPED_TRACE("near bottom-right");
+    expectVecNear(corners[2], {2.0, 1.0, 1.0});
+  }
+  {
+    SCOPED_TRACE("near bottom-left");
+    expectVecNear(corners[3], {-2.0, 1.0, 1.0});
+  }
+}
+
+// Similar triangles: with the camera at the origin, each far corner is the
+// matching near corner scaled by farDist / nearDist.
+TEST(FrustumCorners, IdentityPoseFarPlaneIsScaledNearPlane) {
+  const auto cam = makeSimpleCamera();
+  const auto corners = frustumCornersWorld(cam);
+  const double scale = cam.farDist / cam.nearDist;
+
+  for (int i = 0; i < 4; ++i) {
+    SCOPED_TRACE("corner pair " + std::to_string(i));
+    expectVecNear(corners[i + 4], scale * corners[i]);
+  }
+}
+
+// Camera 1 m above the ground, looking straight down (-Z_W).
+// T_W_C = translation (0, 0, 1) * rotation of 180 deg about X:
+//   X_C -> +X_W,  Y_C -> -Y_W,  Z_C -> -Z_W
+TEST(FrustumCorners, LookingDownFromAbove) {
+  auto cam = makeSimpleCamera();
+  cam.nearDist = 0.5;  // half-height 0.5, half-width 1.0 on the near plane
+  cam.T_W_C = Eigen::Translation3d(0.0, 0.0, 1.0) *
+              Eigen::AngleAxisd(kPi, Eigen::Vector3d::UnitX());
+
+  const auto corners = frustumCornersWorld(cam);
+
+  // Near top-left in C is (-1.0, -0.5, 0.5); work out the world point by hand.
+  SCOPED_TRACE("near top-left");
+  expectVecNear(corners[0], {-1.0, 0.5, 0.5});
+}
+
+// For any pose: the centre of the near plane lies nearDist in front of the
+// camera, and the centre of the far plane lies farDist in front of it.
+TEST(FrustumCorners, PlaneCentresLieOnViewingAxis) {
+  auto cam = makeSimpleCamera();
+  cam.T_W_C = Eigen::Translation3d(0.3, -1.2, 0.8) *
+              Eigen::AngleAxisd(0.7, Eigen::Vector3d(1.0, 2.0, -0.5).normalized());
+
+  const auto corners = frustumCornersWorld(cam);
+
+  const Eigen::Vector3d eye = cam.T_W_C.translation();
+  const Eigen::Vector3d viewDir = cam.T_W_C.linear().col(2);  // +Z_C in W
+
+  Eigen::Vector3d nearCentre = Eigen::Vector3d::Zero();
+  Eigen::Vector3d farCentre = Eigen::Vector3d::Zero();
+  for (int i = 0; i < 4; ++i) {
+    nearCentre += corners[i] / 4.0;
+    farCentre += corners[i + 4] / 4.0;
+  }
+
+  {
+    SCOPED_TRACE("near centre");
+    expectVecNear(nearCentre, eye + cam.nearDist * viewDir);
+  }
+  {
+    SCOPED_TRACE("far centre");
+    expectVecNear(farCentre, eye + cam.farDist * viewDir);
+  }
+}

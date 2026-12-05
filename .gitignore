@@ -1,0 +1,26 @@
+# Build output (out-of-source builds)
+build/
+build-*/
+
+# Accidental in-source CMake configure
+CMakeCache.txt
+CMakeFiles/
+
+# Compiled artifacts
+*.o
+*.a
+*.so
+
+# Editor / IDE settings
+.vscode/
+*.user
+
+# Machine-specific CMake settings (local library paths)
+CMakeUserPresets.json
+
+# Personal notes and AI assistant files
+CLAUDE.md
+NOTES.md
+PROGRESS.md
+docs/ARCHITECTURE.md
+.claude/
