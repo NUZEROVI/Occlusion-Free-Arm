@@ -11,6 +11,7 @@ if(OFA_BUILD_GUI)
 
   find_package(VTK REQUIRED COMPONENTS
     CommonCore
+    CommonMath
     FiltersSources
     RenderingCore
     RenderingOpenGL2
