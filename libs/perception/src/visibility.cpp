@@ -1,5 +1,9 @@
 #include "ofa/perception/visibility.h"
 
+#include <algorithm>
+#include <cstddef>
+
+#include "image_grid.h"
 #include "ofa/geometry/ray_triangle.h"
 
 namespace ofa::perception {
@@ -30,7 +34,8 @@ std::vector<Eigen::Vector3d> selectReferencePoints(const ObserverCamera& cam,
                                                    const geometry::TriangleMesh& target,
                                                    const std::vector<SurfaceSample>& samples) {
   const Eigen::Vector3d eye = cam.T_W_C.translation();
-  std::vector<Eigen::Vector3d> points;
+  std::vector<const SurfaceSample*> candidates;
+  std::vector<Eigen::Vector3d> lifted;
   for (const SurfaceSample& s : samples) {
     if (!isInFrustum(cam, s.point)) {
       continue;
@@ -38,10 +43,17 @@ std::vector<Eigen::Vector3d> selectReferencePoints(const ObserverCamera& cam,
     if (s.normal.dot(eye - s.point) <= 0.0) {
       continue;  // faces away, so the solid itself hides it; also skips the ray test
     }
-    if (segmentHitsMesh(eye, s.point + kSurfaceOffset * s.normal, target)) {
-      continue;  // behind another part of the target
+    candidates.push_back(&s);
+    lifted.push_back(s.point + kSurfaceOffset * s.normal);
+  }
+
+  // Hidden behind another part of the target: the target occludes itself.
+  const Visibility seen = measureVisibility(cam, lifted, {&target});
+  std::vector<Eigen::Vector3d> points;
+  for (std::size_t k = 0; k < candidates.size(); ++k) {
+    if (seen.clear[k] != 0) {
+      points.push_back(candidates[k]->point);
     }
-    points.push_back(s.point);
   }
   return points;
 }
@@ -54,15 +66,31 @@ Visibility measureVisibility(const ObserverCamera& cam,
                              const std::vector<Eigen::Vector3d>& referencePoints,
                              const std::vector<const geometry::TriangleMesh*>& occluders) {
   const Eigen::Vector3d eye = cam.T_W_C.translation();
+  const geometry::Pose T_C_W = cam.T_W_C.inverse();
+  const ImageGrid grid(T_C_W, referencePoints, occluders);
+
   Visibility result;
   result.clear.reserve(referencePoints.size());
   for (const Eigen::Vector3d& p : referencePoints) {
+    const auto crosses = [&](const TriangleRef& r) {
+      const geometry::TriangleMesh& mesh = *occluders[r.mesh];
+      const auto& t = mesh.triangles[r.triangle];
+      const auto hit = geometry::intersectRayTriangle(eye, p - eye, mesh.vertices[t[0]],
+                                                      mesh.vertices[t[1]], mesh.vertices[t[2]]);
+      return hit && *hit < 1.0;
+    };
+
+    const Eigen::Vector3d p_C = T_C_W * p;
     bool blocked = false;
-    for (const geometry::TriangleMesh* occluder : occluders) {
-      if (segmentHitsMesh(eye, p, *occluder)) {
-        blocked = true;
-        break;
-      }
+    if (p_C.z() > 0.0) {
+      const ImageGrid::Range cell = grid.cellFor(p_C);
+      blocked = std::any_of(cell.begin(), cell.end(), crosses) ||
+                std::any_of(grid.unbinned().begin(), grid.unbinned().end(), crosses);
+    } else {
+      // Behind the eye there is no image position: check every triangle.
+      blocked = std::any_of(occluders.begin(), occluders.end(), [&](const auto* m) {
+        return segmentHitsMesh(eye, p, *m);
+      });
     }
     result.clear.push_back(blocked ? 0 : 1);
     result.clearCount += blocked ? 0 : 1;

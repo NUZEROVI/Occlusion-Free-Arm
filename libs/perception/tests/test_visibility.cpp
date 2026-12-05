@@ -1,10 +1,15 @@
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string>
+#include <random>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "ofa/geometry/grid_mesh.h"
 #include "ofa/geometry/pose.h"
+#include "ofa/geometry/ray_triangle.h"
 #include "ofa/geometry/sphere_mesh.h"
 #include "ofa/perception/visibility.h"
 
@@ -294,4 +299,150 @@ TEST(MeasureVisibilityEmpty, NoReferencePointsGiveRatioZero) {
   EXPECT_TRUE(v.clear.empty());
   EXPECT_EQ(v.clearCount, 0);
   EXPECT_EQ(v.ratio(), 0.0);
+}
+
+namespace {
+
+// The definition of blocked, with no grid: every triangle of every occluder.
+std::vector<std::uint8_t> clearByCheckingEveryTriangle(
+    const Eigen::Vector3d& eye, const std::vector<Eigen::Vector3d>& points,
+    const std::vector<const TriangleMesh*>& occluders) {
+  std::vector<std::uint8_t> clear;
+  for (const auto& p : points) {
+    bool blocked = false;
+    for (const TriangleMesh* mesh : occluders) {
+      for (const auto& t : mesh->triangles) {
+        const auto hit = ofa::geometry::intersectRayTriangle(
+            eye, p - eye, mesh->vertices[t[0]], mesh->vertices[t[1]], mesh->vertices[t[2]]);
+        blocked = blocked || (hit && *hit < 1.0);
+      }
+    }
+    clear.push_back(blocked ? 0 : 1);
+  }
+  return clear;
+}
+
+// A crumpled sheet at any tilt, centred within `offAxis` of the viewing axis at
+// a depth in [nearest, farthest]. Near the eye some triangles cross z_C = 0.
+TriangleMesh randomSheet(std::mt19937& rng, const ObserverCamera& cam, double offAxis,
+                         double nearest, double farthest) {
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  std::normal_distribution<double> crumple(0.0, 0.01);
+  const auto randomSide = [&] {
+    const double length = 0.35 + 0.25 * unit(rng);
+    return Eigen::Vector3d(unit(rng), unit(rng), unit(rng)).normalized() * length;
+  };
+  ofa::geometry::GridSpec spec;
+  spec.sideU = randomSide();
+  spec.sideV = randomSide();
+  const double depth = nearest + (farthest - nearest) * 0.5 * (unit(rng) + 1.0);
+  const Eigen::Vector3d centre(offAxis * unit(rng), offAxis * unit(rng), depth);
+  spec.origin = centre - 0.5 * (spec.sideU + spec.sideV);
+  spec.countU = 5;
+  spec.countV = 5;
+  TriangleMesh sheet = ofa::geometry::makeGridMesh(spec);
+  for (auto& v : sheet.vertices) {
+    v = cam.T_W_C * (v + Eigen::Vector3d(crumple(rng), crumple(rng), crumple(rng)));
+  }
+  return sheet;
+}
+
+int countClear(const std::vector<std::uint8_t>& clear) {
+  int n = 0;
+  for (std::uint8_t c : clear) {
+    n += c;
+  }
+  return n;
+}
+
+}  // namespace
+
+TEST_F(MeasureVisibility, AgreesWithCheckingEveryTriangleOnRandomSheets) {
+  std::mt19937 rng(31);
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  const Eigen::Vector3d eye = cam_.T_W_C.translation();
+
+  // Reference points plus loose points anywhere around the camera, some behind it.
+  std::vector<Eigen::Vector3d> points(points_.begin(), points_.begin() + 300);
+  for (int k = 0; k < 100; ++k) {
+    points.push_back(cam_.T_W_C * Eigen::Vector3d(unit(rng), unit(rng), 0.5 + 1.5 * unit(rng)));
+  }
+
+  int partial = 0;
+  int crossingAndBlocking = 0;  // triangles across z_C = 0 that block some point
+  const Eigen::Isometry3d T_C_W = cam_.T_W_C.inverse();
+  for (int scene = 0; scene < 20; ++scene) {
+    const TriangleMesh a = randomSheet(rng, cam_, 0.1, 0.3, 2.3);
+    const TriangleMesh b = scene % 2 == 0 ? randomSheet(rng, cam_, 0.02, -0.1, 0.1)
+                                          : randomSheet(rng, cam_, 0.1, 0.3, 2.3);
+    const std::vector<const TriangleMesh*> occluders{&a, &b};
+
+    const auto expected = clearByCheckingEveryTriangle(eye, points, occluders);
+    const Visibility v = measureVisibility(cam_, points, occluders);
+    ASSERT_EQ(v.clear.size(), points.size());
+    for (std::size_t k = 0; k < points.size(); ++k) {
+      EXPECT_EQ(v.clear[k], expected[k]) << "scene " << scene << ", point " << k;
+    }
+    EXPECT_EQ(v.clearCount, countClear(expected)) << "scene " << scene;
+
+    const int clear = countClear(expected);
+    partial += (clear > 0 && clear < static_cast<int>(points.size())) ? 1 : 0;
+    for (const TriangleMesh* m : occluders) {
+      for (const auto& t : m->triangles) {
+        int front = 0;
+        for (int i : t) {
+          front += (T_C_W * m->vertices[i]).z() > 0.0 ? 1 : 0;
+        }
+        if (front == 1 || front == 2) {
+          TriangleMesh one;
+          one.vertices = {m->vertices[t[0]], m->vertices[t[1]], m->vertices[t[2]]};
+          one.triangles = {{0, 1, 2}};
+          crossingAndBlocking += countClear(clearByCheckingEveryTriangle(eye, points, {&one})) <
+                                         static_cast<int>(points.size())
+                                     ? 1
+                                     : 0;
+        }
+      }
+    }
+  }
+  EXPECT_GE(partial, 12) << "most scenes should block some points but not all";
+  EXPECT_GE(crossingAndBlocking, 5) << "triangles reaching behind the eye should block points";
+}
+
+// One corner behind the eye, the rest in front: the triangle has no bounded
+// image, yet it blocks the points whose segments it crosses. In the second
+// case the corner behind the eye projects to (3, 0), so a box around the
+// projected corners would miss every point, though the triangle crosses the
+// viewing axis at depth 0.2.
+TEST_F(MeasureVisibility, TriangleReachingBehindTheEyeStillBlocks) {
+  const std::array<std::array<Eigen::Vector3d, 3>, 2> corners_C{{
+      {{{-0.5, -0.5, -0.4}, {0.6, -0.5, 1.5}, {-0.5, 0.6, 1.5}}},
+      {{{-0.3, 0.0, -0.1}, {0.3, -0.3, 0.5}, {0.3, 0.3, 0.5}}},
+  }};
+  for (std::size_t c = 0; c < corners_C.size(); ++c) {
+    SCOPED_TRACE("triangle " + std::to_string(c));
+    TriangleMesh tri;
+    for (const auto& v : corners_C[c]) {
+      tri.vertices.push_back(cam_.T_W_C * v);
+    }
+    tri.triangles = {{0, 1, 2}};
+
+    const Visibility v = measureVisibility(cam_, points_, {&tri});
+    const auto expected = clearByCheckingEveryTriangle(cam_.T_W_C.translation(), points_, {&tri});
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+      EXPECT_EQ(v.clear[k], expected[k]) << "point " << k;
+    }
+    EXPECT_LT(countClear(expected), static_cast<int>(points_.size()));
+  }
+}
+
+// Points behind the eye have no image position at all; they are still answered.
+TEST_F(MeasureVisibility, PointsBehindTheEyeAreChecked) {
+  const std::vector<Eigen::Vector3d> behind{cam_.T_W_C * Eigen::Vector3d(0.0, 0.0, -2.0),
+                                            cam_.T_W_C * Eigen::Vector3d(0.5, 0.0, -2.0)};
+  const TriangleMesh wall = coverMesh(cam_, {-1.0, -0.1, 0.1, -0.1, 0.1});
+
+  const Visibility v = measureVisibility(cam_, behind, {&wall});
+  EXPECT_EQ(v.clear[0], 0);  // straight back through the wall
+  EXPECT_EQ(v.clear[1], 1);  // passes beside it
 }

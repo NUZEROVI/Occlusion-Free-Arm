@@ -1,6 +1,7 @@
 # Observer camera, frustum, target sampling, visibility ratio.
 ofa_add_library(perception
   SOURCES
+    src/image_grid.cpp
     src/observer_camera.cpp
     src/surface_samples.cpp
     src/visibility.cpp
