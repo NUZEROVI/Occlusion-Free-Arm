@@ -1,5 +1,4 @@
-# VTK adapters: turn geometry types into VTK objects. The only library
-# module allowed to include VTK headers.
+# VTK adapters. The only library that includes VTK headers.
 ofa_add_library(viz
   SOURCES
     src/matrix_conversion.cpp

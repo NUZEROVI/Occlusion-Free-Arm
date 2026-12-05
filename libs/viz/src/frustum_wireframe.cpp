@@ -9,8 +9,8 @@ vtkSmartPointer<vtkPolyData> makeFrustumWireframe(
     const Eigen::Vector3d& apex,
     const std::array<Eigen::Vector3d, 8>& corners) {
   auto points = vtkSmartPointer<vtkPoints>::New();
-  points->InsertNextPoint(apex.x(), apex.y(), apex.z());  // id 0
-  for (const auto& c : corners) {                          // ids 1..8
+  points->InsertNextPoint(apex.x(), apex.y(), apex.z());
+  for (const auto& c : corners) {
     points->InsertNextPoint(c.x(), c.y(), c.z());
   }
 
@@ -21,10 +21,10 @@ vtkSmartPointer<vtkPolyData> makeFrustumWireframe(
     const vtkIdType nearB = 1 + (i + 1) % 4;
     const vtkIdType farA = 5 + i;
     const vtkIdType farB = 5 + (i + 1) % 4;
-    lines->InsertNextCell({nearA, nearB});  // near-plane edge
-    lines->InsertNextCell({farA, farB});    // far-plane edge
-    lines->InsertNextCell({nearA, farA});   // near-to-far edge
-    lines->InsertNextCell({kApex, nearA});  // apex-to-near edge
+    lines->InsertNextCell({nearA, nearB});
+    lines->InsertNextCell({farA, farB});
+    lines->InsertNextCell({nearA, farA});
+    lines->InsertNextCell({kApex, nearA});
   }
 
   auto polyData = vtkSmartPointer<vtkPolyData>::New();

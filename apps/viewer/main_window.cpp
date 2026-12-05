@@ -22,7 +22,7 @@ namespace ofa::viewer {
 
 namespace {
 
-// M0 scene in world frame W (metres, +Z up). Same numbers as the notes figure.
+// Scene in W: metres, +Z up.
 const Eigen::Vector3d kTargetCentre_W(-0.15, 0.45, 0.15);
 constexpr double kTargetRadius = 0.15;
 const Eigen::Vector3d kCameraEye_W(0.95, -0.55, 1.05);
@@ -32,19 +32,16 @@ const Eigen::Vector3d kCameraEye_W(0.95, -0.55, 1.05);
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setWindowTitle("Occlusion-Free Arm");
 
-  // Qt side: the widget that hosts VTK's OpenGL drawing.
-  auto* vtkWidget = new QVTKOpenGLNativeWidget(this);  // owned by this window
+  auto* vtkWidget = new QVTKOpenGLNativeWidget(this);
   vtkWidget->setRenderWindow(renderWindow_);
   setCentralWidget(vtkWidget);
 
-  // VTK side: render window -> renderer -> actors.
   renderWindow_->AddRenderer(renderer_);
   renderer_->SetBackground(0.10, 0.11, 0.14);
 
-  vtkNew<vtkInteractorStyleTrackballCamera> style;  // left drag rotates the VIEW
+  vtkNew<vtkInteractorStyleTrackballCamera> style;
   renderWindow_->GetInteractor()->SetInteractorStyle(style);
 
-  // The observer camera: placed with lookAt, aimed at the target.
   observerCamera_.T_W_C = geometry::lookAt(kCameraEye_W, kTargetCentre_W);
   observerCamera_.verticalFovRad = 0.5;
   observerCamera_.aspect = 4.0 / 3.0;
@@ -83,7 +80,7 @@ void MainWindow::addGroundGrid() {
 }
 
 void MainWindow::addWorldAxes() {
-  vtkNew<vtkAxesActor> axes;  // red X, green Y, blue Z at the origin of W
+  vtkNew<vtkAxesActor> axes;
   axes->SetTotalLength(0.3, 0.3, 0.3);
   axes->AxisLabelsOff();
   renderer_->AddActor(axes);
@@ -101,20 +98,17 @@ void MainWindow::addTarget() {
 
   vtkNew<vtkActor> actor;
   actor->SetMapper(mapper);
-  actor->GetProperty()->SetColor(0.85, 0.25, 0.25);  // red: not visible yet
+  actor->GetProperty()->SetColor(0.85, 0.25, 0.25);
   renderer_->AddActor(actor);
 }
 
 void MainWindow::addObserverCamera() {
-  // Axes of C. The actor itself sits at the origin; its user matrix T_W_C
-  // moves it, exactly like p_W = T_W_C * p_C.
   vtkNew<vtkAxesActor> axes;
   axes->SetTotalLength(0.2, 0.2, 0.2);
   axes->AxisLabelsOff();
   axes->SetUserMatrix(viz::toVtkMatrix(observerCamera_.T_W_C));
   renderer_->AddActor(axes);
 
-  // Frustum: corners come from perception, VTK only draws the lines.
   vtkNew<vtkPolyDataMapper> mapper;
   mapper->SetInputData(viz::makeFrustumWireframe(
       observerCamera_.T_W_C.translation(),
@@ -131,7 +125,7 @@ void MainWindow::createToolBar() {
   QToolBar* toolBar = addToolBar("View");
   toolBar->setMovable(false);
 
-  auto* frustumBox = new QCheckBox("Show frustum", toolBar);  // owned by the toolbar
+  auto* frustumBox = new QCheckBox("Show frustum", toolBar);
   frustumBox->setChecked(true);
   frustumBox->setToolTip("Show or hide the observer camera's viewing frustum");
   toolBar->addWidget(frustumBox);
@@ -141,16 +135,17 @@ void MainWindow::createToolBar() {
 
 void MainWindow::setFrustumVisible(bool visible) {
   frustumActor_->SetVisibility(visible);
-  renderWindow_->Render();  // VTK redraws only when asked
+  renderWindow_->Render();  // VTK does not redraw on property changes
 }
 
 void MainWindow::setInitialView() {
-  // VTK's view camera: where YOU look from. Unrelated to the observer camera.
+  // Interactive view only; independent of the observer camera.
+  // 3 m from the focal point at azimuth 20 deg, elevation 22 deg.
   vtkCamera* view = renderer_->GetActiveCamera();
   view->SetFocalPoint(0.0, 0.2, 0.3);
   view->SetPosition(0.0 + 3.0 * 0.871, 0.2 + 3.0 * 0.317, 0.3 + 3.0 * 0.375);
   view->SetViewUp(0.0, 0.0, 1.0);
-  renderer_->ResetCamera();  // keep the direction, fit everything in view
+  renderer_->ResetCamera();  // refit the distance, keep the direction
 }
 
 }  // namespace ofa::viewer

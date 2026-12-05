@@ -23,13 +23,9 @@ class MainWindow : public QMainWindow {
   void addObserverCamera();
   void setInitialView();
   void createToolBar();
-
-  // Display only: hides or shows the frustum lines. The observer camera
-  // itself is unchanged, so later visibility results are not affected.
   void setFrustumVisible(bool visible);
 
-  // The one definition of the observer camera. Drawing (now) and the
-  // visibility computation (M3) both read it; VTK never redefines it.
+  // Single source for both drawing and the visibility computation.
   perception::ObserverCamera observerCamera_;
 
   vtkNew<vtkGenericOpenGLRenderWindow> renderWindow_;
