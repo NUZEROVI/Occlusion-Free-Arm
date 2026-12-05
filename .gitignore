@@ -15,6 +15,9 @@ CMakeFiles/
 .vscode/
 *.user
 
+# Machine-specific CMake settings (local library paths)
+CMakeUserPresets.json
+
 # Personal notes and AI assistant files
 CLAUDE.md
 NOTES.md
