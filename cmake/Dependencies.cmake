@@ -11,6 +11,7 @@ if(OFA_BUILD_GUI)
     CommonDataModel
     FiltersCore
     FiltersSources
+    IOPLY
     RenderingCore
     RenderingOpenGL2
     RenderingAnnotation

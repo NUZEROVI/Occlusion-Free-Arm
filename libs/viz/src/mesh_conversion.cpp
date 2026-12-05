@@ -1,6 +1,8 @@
 #include "ofa/viz/mesh_conversion.h"
 
 #include <vtkCellArray.h>
+#include <vtkIdList.h>
+#include <vtkNew.h>
 #include <vtkPoints.h>
 
 namespace ofa::viz {
@@ -27,6 +29,27 @@ vtkSmartPointer<vtkPolyData> toPolyData(const geometry::TriangleMesh& mesh) {
   polyData->SetPoints(points);
   polyData->SetPolys(polys);
   return polyData;
+}
+
+std::optional<geometry::TriangleMesh> fromPolyData(vtkPolyData* polyData) {
+  geometry::TriangleMesh mesh;
+  mesh.vertices.resize(polyData->GetNumberOfPoints());
+  for (vtkIdType i = 0; i < polyData->GetNumberOfPoints(); ++i) {
+    polyData->GetPoint(i, mesh.vertices[i].data());
+  }
+
+  vtkCellArray* polys = polyData->GetPolys();
+  mesh.triangles.reserve(polys->GetNumberOfCells());
+  vtkNew<vtkIdList> ids;
+  for (vtkIdType cell = 0; cell < polys->GetNumberOfCells(); ++cell) {
+    polys->GetCellAtId(cell, ids);
+    if (ids->GetNumberOfIds() != 3) {
+      return std::nullopt;
+    }
+    mesh.triangles.push_back({static_cast<int>(ids->GetId(0)), static_cast<int>(ids->GetId(1)),
+                              static_cast<int>(ids->GetId(2))});
+  }
+  return mesh;
 }
 
 }  // namespace ofa::viz

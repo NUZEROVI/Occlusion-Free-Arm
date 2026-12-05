@@ -7,6 +7,7 @@
 #include "ofa/viz/mesh_conversion.h"
 
 using ofa::geometry::TriangleMesh;
+using ofa::viz::fromPolyData;
 using ofa::viz::toPolyData;
 
 namespace {
@@ -60,4 +61,35 @@ TEST(MeshConversion, EmptyMeshGivesEmptyPolyData) {
 
   EXPECT_EQ(pd->GetNumberOfPoints(), 0);
   EXPECT_EQ(pd->GetNumberOfPolys(), 0);
+}
+
+TEST(MeshConversion, FromPolyDataUndoesToPolyData) {
+  const TriangleMesh mesh = makeTwoTriangles();
+  const auto back = fromPolyData(toPolyData(mesh));
+
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->vertices, mesh.vertices);
+  EXPECT_EQ(back->triangles, mesh.triangles);
+}
+
+TEST(MeshConversion, FromPolyDataIgnoresVerticesAndLines) {
+  auto pd = toPolyData(makeTwoTriangles());
+  vtkNew<vtkCellArray> verts;
+  verts->InsertNextCell({3});
+  vtkNew<vtkCellArray> lines;
+  lines->InsertNextCell({0, 3});
+  pd->SetVerts(verts);
+  pd->SetLines(lines);
+
+  const auto back = fromPolyData(pd);
+
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->triangles, makeTwoTriangles().triangles);
+}
+
+TEST(MeshConversion, FromPolyDataRejectsAQuad) {
+  auto pd = toPolyData(makeTwoTriangles());
+  pd->GetPolys()->InsertNextCell({0, 1, 3, 2});
+
+  EXPECT_FALSE(fromPolyData(pd).has_value());
 }
