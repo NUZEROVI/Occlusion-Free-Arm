@@ -1,13 +1,17 @@
 #include "main_window.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include <Eigen/Geometry>
 #include <QAction>
 #include <QCheckBox>
+#include <QDir>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QRect>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QtGlobal>
@@ -75,6 +79,27 @@ constexpr double kInReachColour[3] = {0.45, 0.85, 0.45};
 constexpr double kOutOfReachColour[3] = {0.82, 0.83, 0.88};
 // The side view looks at the TCP from this far; about 0.3 m of height shows.
 constexpr double kSideViewDistance = 0.6;
+
+// The scripted demo for --record. Each step moves the gripper along
+// `direction` (in W; zero to wait) at kGripperSpeed; where marked, Space is
+// pressed at the start of the step. The gripper leaves the observer camera's
+// view while pulling, so a release would not show.
+struct DemoStep {
+  Eigen::Vector3d direction;
+  double seconds;
+  bool pressSpaceFirst;
+};
+const DemoStep kDemo[] = {
+    {Eigen::Vector3d::Zero(), 0.8, false},          // out of reach
+    {-Eigen::Vector3d::UnitZ(), 0.9, false},        // down to the membrane's free edge
+    {Eigen::Vector3d::Zero(), 0.6, false},          // in reach
+    {Eigen::Vector3d::Zero(), 0.6, true},           // grasp
+    {Eigen::Vector3d(-1.0, 0.0, 1.0), 3.0, false},  // pull back and up
+    {Eigen::Vector3d::Zero(), 2.0, false},          // the result, before the GIF loops
+};
+constexpr double kDemoFps = 12.5;     // 80 ms a frame: GIF delays are whole centiseconds
+constexpr int kDemoFrameWidth = 640;  // pixels
+
 // Above the middle of the membrane's free edge.
 const Eigen::Vector3d kGripperStart_W(0.34, 0.33, 0.50);
 
@@ -555,7 +580,11 @@ void MainWindow::stepGripper() {
   if (direction.isZero()) {
     return;  // opposite keys cancel
   }
-  const Eigen::Vector3d move_W = kGripperSpeed * dt * direction.normalized();
+  moveGripper(kGripperSpeed * dt * direction.normalized());
+  renderWindow_->Render();
+}
+
+void MainWindow::moveGripper(const Eigen::Vector3d& move_W) {
   T_W_G_.pretranslate(move_W);
   shiftCamera(panes_[kSideView], move_W);
 
@@ -571,7 +600,57 @@ void MainWindow::stepGripper() {
   for (auto& pane : panes_) {
     pane->ResetCameraClippingRange();
   }
-  renderWindow_->Render();
+}
+
+bool MainWindow::recordDemo(const QString& dir) {
+  const QDir out(dir);
+  if (!out.mkpath(".")) {
+    std::fprintf(stderr, "Cannot create %s\n", qPrintable(dir));
+    return false;
+  }
+  auto* view = static_cast<QVTKOpenGLNativeWidget*>(centralWidget());
+  const double* viewport = kPaneLayout[kObserverView].viewport;  // origin bottom-left
+  // Fixed steps instead of elapsed time, so the motion does not depend on how
+  // fast frames are drawn.
+  const double stepS = 1.0 / kDemoFps;
+
+  int frame = 0;
+  for (const DemoStep& step : kDemo) {
+    if (step.pressSpaceFirst) {
+      const bool wasGrasped = membrane_.isGrasped();
+      toggleGrasp();
+      if (membrane_.isGrasped() == wasGrasped) {
+        std::fprintf(stderr, "The scripted grasp found no membrane vertex in reach\n");
+        return false;
+      }
+    }
+    const long frames = std::lround(step.seconds * kDemoFps);
+    for (long k = 0; k < frames; ++k) {
+      if (!step.direction.isZero()) {
+        moveGripper(kGripperSpeed * stepS * step.direction.normalized());
+      }
+      renderWindow_->Render();
+
+      const QImage image = view->grabFramebuffer();  // device pixels, origin top-left
+      const double w = image.width();
+      const double h = image.height();
+      const QRect pane = QRectF(QPointF(viewport[0] * w, (1.0 - viewport[3]) * h),
+                                QPointF(viewport[2] * w, (1.0 - viewport[1]) * h))
+                             .toAlignedRect();
+      const QString path = out.filePath(QString("frame_%1.png").arg(frame, 4, 10, QChar('0')));
+      if (!image.copy(pane).scaledToWidth(kDemoFrameWidth, Qt::SmoothTransformation).save(path)) {
+        std::fprintf(stderr, "Cannot write %s\n", qPrintable(path));
+        return false;
+      }
+      ++frame;
+    }
+  }
+
+  const perception::Visibility visibility =
+      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_.mesh()});
+  std::printf("Wrote %d frames (%.1f per second) to %s; visible %.1f %% at the end\n", frame,
+              kDemoFps, qPrintable(out.absolutePath()), 100.0 * visibility.ratio());
+  return true;
 }
 
 }  // namespace ofa::viewer

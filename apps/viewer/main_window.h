@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QSet>
+#include <QString>
 #include <QTimer>
 #include <vtkActor.h>
 #include <vtkCornerAnnotation.h>
@@ -33,6 +34,12 @@ class MainWindow : public QMainWindow {
  public:
   explicit MainWindow(QWidget* parent = nullptr);
 
+  // Plays the scripted demo and saves each frame of the observer camera pane
+  // as frame_NNNN.png in `dir`. Call it once the window is shown. Returns
+  // false, after a message on stderr, if a frame cannot be written or a
+  // scripted grasp finds nothing in reach.
+  bool recordDemo(const QString& dir);
+
  protected:
   // Takes the gripper keys before the VTK widget sees them.
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -58,6 +65,7 @@ class MainWindow : public QMainWindow {
   void updateGripperHint();  // does not render
   void toggleGrasp();
   void stepGripper();  // one timer tick while a move key is held
+  void moveGripper(const Eigen::Vector3d& move_W);  // does not render
 
   // Single sources for both drawing and the visibility computation.
   perception::ObserverCamera observerCamera_;
