@@ -328,7 +328,9 @@ TriangleMesh randomSheet(std::mt19937& rng, const ObserverCamera& cam, double of
                          double nearest, double farthest) {
   std::uniform_real_distribution<double> unit(-1.0, 1.0);
   std::normal_distribution<double> crumple(0.0, 0.01);
-  const auto randomSide = [&] {
+  // Returns a vector: with `auto`, the result would be an Eigen expression that
+  // still refers to the temporary from normalized().
+  const auto randomSide = [&]() -> Eigen::Vector3d {
     const double length = 0.35 + 0.25 * unit(rng);
     return Eigen::Vector3d(unit(rng), unit(rng), unit(rng)).normalized() * length;
   };
