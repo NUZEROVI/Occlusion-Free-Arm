@@ -70,6 +70,11 @@ constexpr double kGraspRadius = 0.03;   // membrane vertices this close to the T
 constexpr double kGripperSpeed = 0.15;  // m/s while a move key is held
 constexpr int kStepIntervalMs = 15;  // asks for about 60 steps a second; drawing sets the real rate
 constexpr double kLongestStepS = 0.1;  // after a stall, move as if one slow frame passed
+// Green while Space would grasp something, or while holding.
+constexpr double kInReachColour[3] = {0.45, 0.85, 0.45};
+constexpr double kOutOfReachColour[3] = {0.82, 0.83, 0.88};
+// The side view looks at the TCP from this far; about 0.3 m of height shows.
+constexpr double kSideViewDistance = 0.6;
 // Above the middle of the membrane's free edge.
 const Eigen::Vector3d kGripperStart_W(0.34, 0.33, 0.50);
 
@@ -88,7 +93,7 @@ constexpr PaneLayout kPaneLayout[] = {
     {"Overview", {0.0, 0.5, 0.5, 1.0}, 0.0},
     {"Observer camera", {0.5, 0.5, 1.0, 1.0}, 0.035},
     {"Top", {0.0, 0.0, 0.5, 0.5}, 0.035},
-    {"Side (looking along +Y)", {0.5, 0.0, 1.0, 0.5}, 0.0},
+    {"Side, follows the gripper (looking along +Y)", {0.5, 0.0, 1.0, 0.5}, 0.0},
 };
 
 // What the free views frame at reset: the membrane, the target and the camera eye.
@@ -153,6 +158,26 @@ void orbitFrom(vtkRenderer* pane, const Eigen::Vector3d& direction,
 
 // Puts the pane's view camera at the observer camera. Dragging in the pane
 // moves only the view; the observer camera itself never moves.
+// Looks along +Y at `focus_W`, Z up.
+void lookAlongYAt(vtkRenderer* pane, const Eigen::Vector3d& focus_W) {
+  vtkCamera* camera = pane->GetActiveCamera();
+  camera->SetFocalPoint(focus_W.data());
+  camera->SetPosition((focus_W - kSideViewDistance * Eigen::Vector3d::UnitY()).eval().data());
+  camera->SetViewUp(0.0, 0.0, 1.0);
+  pane->ResetCameraClippingRange();
+}
+
+// Moves the pane's camera by `by_W`, keeping its direction and zoom.
+void shiftCamera(vtkRenderer* pane, const Eigen::Vector3d& by_W) {
+  vtkCamera* camera = pane->GetActiveCamera();
+  Eigen::Vector3d position;
+  Eigen::Vector3d focus;
+  camera->GetPosition(position.data());
+  camera->GetFocalPoint(focus.data());
+  camera->SetPosition((position + by_W).eval().data());
+  camera->SetFocalPoint((focus + by_W).eval().data());
+}
+
 void lookThrough(vtkRenderer* pane, const perception::ObserverCamera& observer) {
   const Eigen::Vector3d eye = observer.T_W_C.translation();
   const Eigen::Vector3d forward = observer.T_W_C.linear().col(2);  // +Z_C
@@ -313,8 +338,12 @@ void MainWindow::addGripper() {
   gripperMapper_->SetInputData(viz::makeGripper(viz::GripperShape{}, kOpenGap));
   gripperActor_->SetMapper(gripperMapper_);
   gripperActor_->SetUserMatrix(viz::toVtkMatrix(T_W_G_));
-  gripperActor_->GetProperty()->SetColor(0.82, 0.83, 0.88);
   addToAllPanes(gripperActor_);
+
+  gripperText_->SetMaximumFontSize(16);
+  gripperText_->GetTextProperty()->SetColor(0.95, 0.95, 0.98);
+  panes_[kSideView]->AddViewProp(gripperText_);
+  updateGripperHint();
 }
 
 void MainWindow::addObserverCamera() {
@@ -426,7 +455,9 @@ void MainWindow::createToolBar() {
   toolBar->addSeparator();
 
   toolBar->addWidget(
-      new QLabel("Gripper: arrow keys and PgUp/PgDn move it, Space grasps or releases", toolBar));
+      new QLabel("Gripper: arrow keys and PgUp/PgDn move it, Space grasps or releases; "
+                 "green: in reach",
+                 toolBar));
 }
 
 void MainWindow::setFrustumVisible(bool visible) {
@@ -445,7 +476,7 @@ void MainWindow::resetViews() {
   orbitFrom(panes_[kOverview], Eigen::Vector3d(0.871, 0.317, 0.375), Eigen::Vector3d::UnitZ());
   lookThrough(panes_[kObserverView], observerCamera_);
   orbitFrom(panes_[kTopView], Eigen::Vector3d::UnitZ(), Eigen::Vector3d::UnitY());
-  orbitFrom(panes_[kSideView], -Eigen::Vector3d::UnitY(), Eigen::Vector3d::UnitZ());
+  lookAlongYAt(panes_[kSideView], T_W_G_.translation());
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -478,6 +509,22 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
   return QMainWindow::eventFilter(watched, event);
 }
 
+void MainWindow::updateGripperHint() {
+  const Eigen::Vector3d tcp_W = T_W_G_.translation();
+  const double nearest = membrane_.distanceToNearestFree(tcp_W);
+  const bool inReach = nearest <= kGraspRadius;
+  const double* rgb = inReach ? kInReachColour : kOutOfReachColour;
+  gripperActor_->GetProperty()->SetColor(rgb[0], rgb[1], rgb[2]);
+
+  const char* action = membrane_.isGrasped() ? "Space releases"
+                       : inReach             ? "Space grasps"
+                                             : "out of reach";
+  char text[128];
+  std::snprintf(text, sizeof text, "TCP (%.2f, %.2f, %.2f) m\nnearest unpinned vertex %.1f cm: %s",
+                tcp_W.x(), tcp_W.y(), tcp_W.z(), 100.0 * nearest, action);
+  gripperText_->SetText(vtkCornerAnnotation::LowerLeft, text);
+}
+
 void MainWindow::toggleGrasp() {
   if (membrane_.isGrasped()) {
     membrane_.release();
@@ -489,6 +536,7 @@ void MainWindow::toggleGrasp() {
   }
   gripperMapper_->SetInputData(
       viz::makeGripper(viz::GripperShape{}, membrane_.isGrasped() ? kClosedGap : kOpenGap));
+  updateGripperHint();
   renderWindow_->Render();
 }
 
@@ -507,7 +555,9 @@ void MainWindow::stepGripper() {
   if (direction.isZero()) {
     return;  // opposite keys cancel
   }
-  T_W_G_.pretranslate(kGripperSpeed * dt * direction.normalized());
+  const Eigen::Vector3d move_W = kGripperSpeed * dt * direction.normalized();
+  T_W_G_.pretranslate(move_W);
+  shiftCamera(panes_[kSideView], move_W);
 
   gripperActor_->SetUserMatrix(viz::toVtkMatrix(T_W_G_));
   if (membrane_.isGrasped()) {
@@ -515,6 +565,7 @@ void MainWindow::stepGripper() {
     viz::updatePoints(membranePolyData_, membrane_.mesh());
     updateVisibility();
   }
+  updateGripperHint();
   // Only camera moves reset near and far by themselves; without this a part moved
   // outside the old range would be cut off.
   for (auto& pane : panes_) {

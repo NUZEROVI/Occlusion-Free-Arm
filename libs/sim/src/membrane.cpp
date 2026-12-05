@@ -15,6 +15,16 @@ Membrane::Membrane(geometry::TriangleMesh rest, const std::vector<int>& pinned)
   }
 }
 
+double Membrane::distanceToNearestFree(const Eigen::Vector3d& p_W) const {
+  double d = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < mesh_.vertices.size(); ++i) {
+    if (!isPinned_[i]) {
+      d = std::min(d, (mesh_.vertices[i] - p_W).norm());
+    }
+  }
+  return d;
+}
+
 int Membrane::grasp(const geometry::Pose& T_W_G, double radius) {
   assert(!grasped_);
   const int n = static_cast<int>(mesh_.vertices.size());
