@@ -20,7 +20,10 @@ int main(int argc, char* argv[]) {
       "Play the scripted demo, save each frame of the observer camera pane as a PNG in <dir>, "
       "then quit.",
       "dir");
+  const QCommandLineOption allPanesOption(
+      "all-panes", "With --record, save all four panes instead of the observer camera pane.");
   parser.addOption(recordOption);
+  parser.addOption(allPanesOption);
   parser.process(app);
 
   ofa::viewer::MainWindow window;
@@ -29,9 +32,13 @@ int main(int argc, char* argv[]) {
 
   if (parser.isSet(recordOption)) {
     const QString dir = parser.value(recordOption);
+    const auto view = parser.isSet(allPanesOption)
+                          ? ofa::viewer::MainWindow::RecordView::kAllPanes
+                          : ofa::viewer::MainWindow::RecordView::kObserverCamera;
     // From inside the event loop, once the window is on screen.
-    QTimer::singleShot(0, &window,
-                       [&app, &window, dir] { app.exit(window.recordDemo(dir) ? 0 : 1); });
+    QTimer::singleShot(0, &window, [&app, &window, dir, view] {
+      app.exit(window.recordDemo(dir, view) ? 0 : 1);
+    });
   }
   return app.exec();
 }

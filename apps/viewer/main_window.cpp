@@ -97,8 +97,10 @@ const DemoStep kDemo[] = {
     {Eigen::Vector3d(-1.0, 0.0, 1.0), 3.0, false},  // pull back and up
     {Eigen::Vector3d::Zero(), 2.0, false},          // the result, before the GIF loops
 };
-constexpr double kDemoFps = 12.5;     // 80 ms a frame: GIF delays are whole centiseconds
-constexpr int kDemoFrameWidth = 640;  // pixels
+constexpr double kDemoFps = 12.5;  // 80 ms a frame: GIF delays are whole centiseconds
+// Saved frame widths in pixels.
+constexpr int kObserverFrameWidth = 640;
+constexpr int kAllPanesFrameWidth = 960;
 
 // Above the middle of the membrane's free edge.
 const Eigen::Vector3d kGripperStart_W(0.34, 0.33, 0.50);
@@ -602,14 +604,15 @@ void MainWindow::moveGripper(const Eigen::Vector3d& move_W) {
   }
 }
 
-bool MainWindow::recordDemo(const QString& dir) {
+bool MainWindow::recordDemo(const QString& dir, RecordView view) {
   const QDir out(dir);
   if (!out.mkpath(".")) {
     std::fprintf(stderr, "Cannot create %s\n", qPrintable(dir));
     return false;
   }
-  auto* view = static_cast<QVTKOpenGLNativeWidget*>(centralWidget());
+  auto* widget = static_cast<QVTKOpenGLNativeWidget*>(centralWidget());
   const double* viewport = kPaneLayout[kObserverView].viewport;  // origin bottom-left
+  const bool allPanes = view == RecordView::kAllPanes;
   // Fixed steps instead of elapsed time, so the motion does not depend on how
   // fast frames are drawn.
   const double stepS = 1.0 / kDemoFps;
@@ -631,14 +634,17 @@ bool MainWindow::recordDemo(const QString& dir) {
       }
       renderWindow_->Render();
 
-      const QImage image = view->grabFramebuffer();  // device pixels, origin top-left
-      const double w = image.width();
-      const double h = image.height();
-      const QRect pane = QRectF(QPointF(viewport[0] * w, (1.0 - viewport[3]) * h),
-                                QPointF(viewport[2] * w, (1.0 - viewport[1]) * h))
-                             .toAlignedRect();
+      QImage image = widget->grabFramebuffer();  // device pixels, origin top-left
+      if (!allPanes) {
+        const double w = image.width();
+        const double h = image.height();
+        image = image.copy(QRectF(QPointF(viewport[0] * w, (1.0 - viewport[3]) * h),
+                                  QPointF(viewport[2] * w, (1.0 - viewport[1]) * h))
+                               .toAlignedRect());
+      }
+      const int width = allPanes ? kAllPanesFrameWidth : kObserverFrameWidth;
       const QString path = out.filePath(QString("frame_%1.png").arg(frame, 4, 10, QChar('0')));
-      if (!image.copy(pane).scaledToWidth(kDemoFrameWidth, Qt::SmoothTransformation).save(path)) {
+      if (!image.scaledToWidth(width, Qt::SmoothTransformation).save(path)) {
         std::fprintf(stderr, "Cannot write %s\n", qPrintable(path));
         return false;
       }

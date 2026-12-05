@@ -40,12 +40,16 @@ scripts/fetch_bunny.sh             # downloads the Stanford Bunny into data/
 
 Without the bunny, the viewer uses a sphere as the target.
 
-The window has four panes:
+The window shows the scene in four panes. Here is the same scripted run as the GIF at the top, in all four:
 
-- **Overview**: the whole scene.
-- **Observer camera**: the fixed camera's view, with the visible share.
-- **Top**: the scene seen from above.
-- **Side**: a view along +Y that follows the gripper.
+![The viewer's four panes during the scripted run: overview, observer camera, top view, and a side view that follows the gripper](docs/demo-panes.gif)
+
+| Pane | What it shows |
+|---|---|
+| Overview (top left) | The whole scene: the fixed camera with its view frustum, the membrane, the target and the gripper. |
+| Observer camera (top right) | What the fixed camera sees, with the visible share. This is the GIF at the top. |
+| Top (bottom left) | The scene from above, for placing the gripper over the membrane in X and Y. |
+| Side (bottom right) | A view along +Y that follows the gripper, for judging its height above the membrane. The text gives the gripper position, the distance to the nearest free membrane vertex, and what Space would do now. |
 
 | Input | Action |
 |---|---|
@@ -69,6 +73,8 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./build/release/app
 ./build/release/apps/viewer/ofa_viewer --record frames/   # scripted run, one PNG per frame
 python3 scripts/make_gif.py frames/ docs/demo.gif         # needs Pillow (apt: python3-pil)
 ```
+
+Add `--all-panes` after `--record frames/` to save all four panes instead of the observer camera pane, as in `docs/demo-panes.gif`.
 
 The scripted run moves the gripper in fixed time steps, so the motion does not depend on how fast the computer draws.
 
@@ -137,3 +143,7 @@ The viewer itself has no automated tests; it is checked by running it and with `
   - GoogleTest: BSD 3-Clause.
 
   None of them is copied into this repository.
+
+## License
+
+The source code and scripts are under the [MIT License](LICENSE). The GIFs in `docs/` show the Stanford Bunny, so the terms above apply to them as well: in particular, commercial use needs permission from Stanford.

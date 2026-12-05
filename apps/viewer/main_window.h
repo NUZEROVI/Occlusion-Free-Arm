@@ -34,11 +34,14 @@ class MainWindow : public QMainWindow {
  public:
   explicit MainWindow(QWidget* parent = nullptr);
 
-  // Plays the scripted demo and saves each frame of the observer camera pane
-  // as frame_NNNN.png in `dir`. Call it once the window is shown. Returns
-  // false, after a message on stderr, if a frame cannot be written or a
-  // scripted grasp finds nothing in reach.
-  bool recordDemo(const QString& dir);
+  // What recordDemo saves of each frame.
+  enum class RecordView { kObserverCamera, kAllPanes };
+
+  // Plays the scripted demo and saves `view` of each frame as frame_NNNN.png
+  // in `dir`. Call it once the window is shown. Returns false, after a
+  // message on stderr, if a frame cannot be written or a scripted grasp finds
+  // nothing in reach.
+  bool recordDemo(const QString& dir, RecordView view);
 
  protected:
   // Takes the gripper keys before the VTK widget sees them.
