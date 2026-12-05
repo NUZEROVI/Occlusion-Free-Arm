@@ -16,6 +16,7 @@ target_link_libraries(ofa_viewer
     VTK::RenderingCore
     VTK::RenderingOpenGL2
     VTK::RenderingAnnotation
+    VTK::RenderingFreeType
     VTK::InteractionStyle
     VTK::FiltersSources
 )

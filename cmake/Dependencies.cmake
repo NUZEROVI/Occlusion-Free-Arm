@@ -13,6 +13,7 @@ if(OFA_BUILD_GUI)
     RenderingCore
     RenderingOpenGL2
     RenderingAnnotation
+    RenderingFreeType
     InteractionStyle
     GUISupportQt
   )
