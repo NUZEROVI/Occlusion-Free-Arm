@@ -14,6 +14,7 @@ target_link_libraries(ofa_viewer
   PRIVATE
     ofa::geometry
     ofa::perception
+    ofa::sim
     ofa::viz
     Qt6::Widgets
     VTK::GUISupportQt

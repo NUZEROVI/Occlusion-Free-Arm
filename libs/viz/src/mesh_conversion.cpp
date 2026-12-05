@@ -1,5 +1,7 @@
 #include "ofa/viz/mesh_conversion.h"
 
+#include <cassert>
+
 #include <vtkCellArray.h>
 #include <vtkIdList.h>
 #include <vtkNew.h>
@@ -50,6 +52,15 @@ std::optional<geometry::TriangleMesh> fromPolyData(vtkPolyData* polyData) {
                               static_cast<int>(ids->GetId(2))});
   }
   return mesh;
+}
+
+void updatePoints(vtkPolyData* polyData, const geometry::TriangleMesh& mesh) {
+  vtkPoints* points = polyData->GetPoints();
+  assert(points->GetNumberOfPoints() == static_cast<vtkIdType>(mesh.vertices.size()));
+  for (vtkIdType i = 0; i < points->GetNumberOfPoints(); ++i) {
+    points->SetPoint(i, mesh.vertices[i].data());
+  }
+  points->Modified();  // SetPoint does not do this itself
 }
 
 }  // namespace ofa::viz

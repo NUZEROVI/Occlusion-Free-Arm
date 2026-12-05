@@ -1,10 +1,12 @@
 #include "main_window.h"
 
+#include <algorithm>
 #include <cstdio>
 
 #include <Eigen/Geometry>
 #include <QAction>
 #include <QCheckBox>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QStatusBar>
 #include <QToolBar>
@@ -27,6 +29,7 @@
 #include "ofa/perception/surface_samples.h"
 #include "ofa/perception/visibility.h"
 #include "ofa/viz/frustum_wireframe.h"
+#include "ofa/viz/gripper_shape.h"
 #include "ofa/viz/matrix_conversion.h"
 #include "ofa/viz/mesh_conversion.h"
 #include "ofa/viz/mesh_io.h"
@@ -60,6 +63,16 @@ const Eigen::Vector3d kMembraneOrigin_W(-0.36, -0.02, 0.36);
 constexpr double kMembraneSide = 0.7;
 constexpr int kMembraneVerticesPerSide = 29;  // 2.5 cm spacing
 
+// Gripper: viz::GripperShape's defaults, fingers 4 cm apart when open.
+constexpr double kOpenGap = 0.04;
+constexpr double kClosedGap = 0.004;
+constexpr double kGraspRadius = 0.03;   // membrane vertices this close to the TCP get grasped
+constexpr double kGripperSpeed = 0.15;  // m/s while a move key is held
+constexpr int kStepIntervalMs = 15;  // asks for about 60 steps a second; drawing sets the real rate
+constexpr double kLongestStepS = 0.1;  // after a stall, move as if one slow frame passed
+// Above the middle of the membrane's free edge.
+const Eigen::Vector3d kGripperStart_W(0.34, 0.33, 0.50);
+
 // Points spread over the target; about 40 % of them end up as reference points.
 constexpr int kTargetSamples = 2000;
 constexpr unsigned kSampleSeed = 1;
@@ -80,6 +93,53 @@ constexpr PaneLayout kPaneLayout[] = {
 
 // What the free views frame at reset: the membrane, the target and the camera eye.
 constexpr double kViewBounds[6] = {-0.4, 1.0, -0.6, 0.7, 0.0, 1.1};
+
+geometry::TriangleMesh membraneSheet() {
+  geometry::GridSpec spec;
+  spec.origin = kMembraneOrigin_W;
+  spec.sideU = Eigen::Vector3d(kMembraneSide, 0.0, 0.0);
+  spec.sideV = Eigen::Vector3d(0.0, kMembraneSide, 0.0);
+  spec.countU = kMembraneVerticesPerSide;
+  spec.countV = kMembraneVerticesPerSide;
+  return geometry::makeGridMesh(spec);
+}
+
+// The edge at x = -0.36, on the far side from the observer camera.
+std::vector<int> membranePinnedEdge() {
+  std::vector<int> pinned;
+  for (int j = 0; j < kMembraneVerticesPerSide; ++j) {
+    pinned.push_back(geometry::gridIndex(0, j, kMembraneVerticesPerSide));
+  }
+  return pinned;
+}
+
+// +Z_G (the fingers) along -Z_W, the fingers opening along X_W.
+geometry::Pose fingersDownAt(const Eigen::Vector3d& tcp_W) {
+  geometry::Pose T_W_G = geometry::Pose::Identity();
+  T_W_G.linear() = Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
+  T_W_G.translation() = tcp_W;
+  return T_W_G;
+}
+
+// Direction in W for a move key, zero for any other key.
+Eigen::Vector3d moveDirection(int key) {
+  switch (key) {
+    case Qt::Key_Left:
+      return -Eigen::Vector3d::UnitX();
+    case Qt::Key_Right:
+      return Eigen::Vector3d::UnitX();
+    case Qt::Key_Down:
+      return -Eigen::Vector3d::UnitY();
+    case Qt::Key_Up:
+      return Eigen::Vector3d::UnitY();
+    case Qt::Key_PageDown:
+      return -Eigen::Vector3d::UnitZ();
+    case Qt::Key_PageUp:
+      return Eigen::Vector3d::UnitZ();
+    default:
+      return Eigen::Vector3d::Zero();
+  }
+}
 
 void orbitFrom(vtkRenderer* pane, const Eigen::Vector3d& direction,
                const Eigen::Vector3d& viewUp) {
@@ -111,12 +171,15 @@ void lookThrough(vtkRenderer* pane, const perception::ObserverCamera& observer) 
 
 }  // namespace
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent), membrane_(membraneSheet(), membranePinnedEdge()) {
   setWindowTitle("Occlusion-Free Arm");
 
   auto* vtkWidget = new QVTKOpenGLNativeWidget(this);
   vtkWidget->setRenderWindow(renderWindow_);
   setCentralWidget(vtkWidget);
+  vtkWidget->installEventFilter(this);
+  vtkWidget->setFocus();  // the gripper keys work without clicking first
 
   setUpPanes();
 
@@ -134,11 +197,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   addWorldAxes();
   addTarget();
   addMembrane();
+  addGripper();
   addObserverCamera();
   setUpVisibility();
   createToolBar();
   updateVisibility();
   resetViews();
+
+  gripperTimer_.setInterval(kStepIntervalMs);
+  connect(&gripperTimer_, &QTimer::timeout, this, &MainWindow::stepGripper);
 
   // A label rather than showMessage(): toolbar hover tips clear temporary messages.
   statusBar()->addWidget(new QLabel(
@@ -225,16 +292,10 @@ void MainWindow::addTarget() {
 }
 
 void MainWindow::addMembrane() {
-  geometry::GridSpec spec;
-  spec.origin = kMembraneOrigin_W;
-  spec.sideU = Eigen::Vector3d(kMembraneSide, 0.0, 0.0);
-  spec.sideV = Eigen::Vector3d(0.0, kMembraneSide, 0.0);
-  spec.countU = kMembraneVerticesPerSide;
-  spec.countV = kMembraneVerticesPerSide;
-  membrane_ = geometry::makeGridMesh(spec);
+  membranePolyData_ = viz::toPolyData(membrane_.mesh());
 
   vtkNew<vtkPolyDataMapper> mapper;
-  mapper->SetInputData(viz::toPolyData(membrane_));
+  mapper->SetInputData(membranePolyData_);
 
   vtkNew<vtkActor> actor;
   actor->SetMapper(mapper);
@@ -244,6 +305,16 @@ void MainWindow::addMembrane() {
   property->EdgeVisibilityOn();
   property->SetEdgeColor(0.42, 0.37, 0.72);
   addToAllPanes(actor);
+}
+
+void MainWindow::addGripper() {
+  T_W_G_ = fingersDownAt(kGripperStart_W);
+
+  gripperMapper_->SetInputData(viz::makeGripper(viz::GripperShape{}, kOpenGap));
+  gripperActor_->SetMapper(gripperMapper_);
+  gripperActor_->SetUserMatrix(viz::toVtkMatrix(T_W_G_));
+  gripperActor_->GetProperty()->SetColor(0.82, 0.83, 0.88);
+  addToAllPanes(gripperActor_);
 }
 
 void MainWindow::addObserverCamera() {
@@ -309,7 +380,7 @@ void MainWindow::setUpVisibility() {
 
 void MainWindow::updateVisibility() {
   const perception::Visibility visibility =
-      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_});
+      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_.mesh()});
 
   double rgb[3];
   ratioColours_->GetColor(visibility.ratio(), rgb);
@@ -336,8 +407,11 @@ void MainWindow::createToolBar() {
   });
   toolBar->addSeparator();
 
+  // The check boxes take no keyboard focus, so Space keeps grasping instead of
+  // ticking the box last clicked.
   auto* frustumBox = new QCheckBox("Show frustum", toolBar);
   frustumBox->setChecked(true);
+  frustumBox->setFocusPolicy(Qt::NoFocus);
   frustumBox->setToolTip("Show or hide the observer camera's viewing frustum");
   toolBar->addWidget(frustumBox);
   connect(frustumBox, &QCheckBox::toggled, this, &MainWindow::setFrustumVisible);
@@ -346,8 +420,13 @@ void MainWindow::createToolBar() {
   sightLinesBox->setToolTip(
       "Lines from the observer camera to the target points it would see without the "
       "membrane: green clear, red blocked");
+  sightLinesBox->setFocusPolicy(Qt::NoFocus);
   toolBar->addWidget(sightLinesBox);
   connect(sightLinesBox, &QCheckBox::toggled, this, &MainWindow::setSightLinesVisible);
+  toolBar->addSeparator();
+
+  toolBar->addWidget(
+      new QLabel("Gripper: arrow keys and PgUp/PgDn move it, Space grasps or releases", toolBar));
 }
 
 void MainWindow::setFrustumVisible(bool visible) {
@@ -367,6 +446,81 @@ void MainWindow::resetViews() {
   lookThrough(panes_[kObserverView], observerCamera_);
   orbitFrom(panes_[kTopView], Eigen::Vector3d::UnitZ(), Eigen::Vector3d::UnitY());
   orbitFrom(panes_[kSideView], -Eigen::Vector3d::UnitY(), Eigen::Vector3d::UnitZ());
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  const QEvent::Type type = event->type();
+  if (type == QEvent::FocusOut) {
+    heldKeys_.clear();  // a release while unfocused would never arrive
+  } else if (type == QEvent::KeyPress || type == QEvent::KeyRelease) {
+    const auto* keyEvent = static_cast<QKeyEvent*>(event);
+    const int key = keyEvent->key();
+    const bool isMoveKey = !moveDirection(key).isZero();
+    if (!isMoveKey && key != Qt::Key_Space) {
+      return QMainWindow::eventFilter(watched, event);
+    }
+    // Held keys repeat; only the first press and the real release count.
+    if (!keyEvent->isAutoRepeat()) {
+      if (type == QEvent::KeyRelease) {
+        heldKeys_.remove(key);
+      } else if (isMoveKey) {
+        heldKeys_.insert(key);
+        if (!gripperTimer_.isActive()) {
+          sinceLastStep_.start();
+          gripperTimer_.start();
+        }
+      } else {
+        toggleGrasp();
+      }
+    }
+    return true;  // handled here; VTK does not see it
+  }
+  return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::toggleGrasp() {
+  if (membrane_.isGrasped()) {
+    membrane_.release();
+  } else if (membrane_.grasp(T_W_G_, kGraspRadius) == 0) {
+    const QString why =
+        QString("no membrane vertex within %1 cm of the TCP").arg(100.0 * kGraspRadius);
+    statusBar()->showMessage("Nothing to grasp: " + why, 3000);
+    return;
+  }
+  gripperMapper_->SetInputData(
+      viz::makeGripper(viz::GripperShape{}, membrane_.isGrasped() ? kClosedGap : kOpenGap));
+  renderWindow_->Render();
+}
+
+void MainWindow::stepGripper() {
+  if (heldKeys_.isEmpty()) {
+    gripperTimer_.stop();
+    return;
+  }
+  // Distance from elapsed time, so the speed does not depend on the frame rate.
+  const double dt = std::min(1e-9 * sinceLastStep_.nsecsElapsed(), kLongestStepS);
+  sinceLastStep_.restart();
+  Eigen::Vector3d direction = Eigen::Vector3d::Zero();
+  for (int key : heldKeys_) {
+    direction += moveDirection(key);
+  }
+  if (direction.isZero()) {
+    return;  // opposite keys cancel
+  }
+  T_W_G_.pretranslate(kGripperSpeed * dt * direction.normalized());
+
+  gripperActor_->SetUserMatrix(viz::toVtkMatrix(T_W_G_));
+  if (membrane_.isGrasped()) {
+    membrane_.follow(T_W_G_);
+    viz::updatePoints(membranePolyData_, membrane_.mesh());
+    updateVisibility();
+  }
+  // Only camera moves reset near and far by themselves; without this a part moved
+  // outside the old range would be cut off.
+  for (auto& pane : panes_) {
+    pane->ResetCameraClippingRange();
+  }
+  renderWindow_->Render();
 }
 
 }  // namespace ofa::viewer

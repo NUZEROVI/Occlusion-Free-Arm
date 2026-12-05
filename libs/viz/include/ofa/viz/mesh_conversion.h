@@ -19,4 +19,9 @@ vtkSmartPointer<vtkPolyData> toPolyData(const geometry::TriangleMesh& mesh);
 // not a triangle.
 std::optional<geometry::TriangleMesh> fromPolyData(vtkPolyData* polyData);
 
+// Copies the mesh's vertices into the points of `polyData`, which must have
+// one point per vertex (as toPolyData makes), and marks the points modified so
+// that VTK draws the new shape.
+void updatePoints(vtkPolyData* polyData, const geometry::TriangleMesh& mesh);
+
 }  // namespace ofa::viz

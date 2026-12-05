@@ -9,6 +9,7 @@
 using ofa::geometry::TriangleMesh;
 using ofa::viz::fromPolyData;
 using ofa::viz::toPolyData;
+using ofa::viz::updatePoints;
 
 namespace {
 
@@ -92,4 +93,23 @@ TEST(MeshConversion, FromPolyDataRejectsAQuad) {
   pd->GetPolys()->InsertNextCell({0, 1, 3, 2});
 
   EXPECT_FALSE(fromPolyData(pd).has_value());
+}
+
+TEST(MeshConversion, UpdatePointsCopiesVerticesAndMarksThemModified) {
+  TriangleMesh mesh = makeTwoTriangles();
+  const auto pd = toPolyData(mesh);
+  const vtkMTimeType before = pd->GetPoints()->GetMTime();
+
+  for (auto& v : mesh.vertices) {
+    v += Eigen::Vector3d(0.5, -0.25, 1.0);
+  }
+  updatePoints(pd, mesh);
+
+  EXPECT_GT(pd->GetPoints()->GetMTime(), before);
+  double p[3];
+  for (vtkIdType i = 0; i < 4; ++i) {
+    pd->GetPoint(i, p);
+    EXPECT_EQ(Eigen::Vector3d(p[0], p[1], p[2]), mesh.vertices[i]) << "vertex " << i;
+  }
+  EXPECT_EQ(pd->GetNumberOfPolys(), 2);
 }
