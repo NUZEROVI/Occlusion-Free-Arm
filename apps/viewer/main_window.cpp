@@ -2,11 +2,13 @@
 
 #include <cstdio>
 
+#include <Eigen/Geometry>
 #include <QAction>
 #include <QCheckBox>
 #include <QLabel>
 #include <QStatusBar>
 #include <QToolBar>
+#include <QtGlobal>
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkAxesActor.h>
 #include <vtkCamera.h>
@@ -19,6 +21,7 @@
 #include <vtkTextProperty.h>
 
 #include "ofa/geometry/grid_mesh.h"
+#include "ofa/geometry/mesh_placement.h"
 #include "ofa/geometry/pose.h"
 #include "ofa/geometry/sphere_mesh.h"
 #include "ofa/perception/surface_samples.h"
@@ -26,27 +29,38 @@
 #include "ofa/viz/frustum_wireframe.h"
 #include "ofa/viz/matrix_conversion.h"
 #include "ofa/viz/mesh_conversion.h"
+#include "ofa/viz/mesh_io.h"
 #include "ofa/viz/sight_lines.h"
 
 namespace ofa::viewer {
 
 namespace {
 
-// Scene in W: metres, +Z up.
+// Scene in W: metres, +Z up. The target fills a 0.3 m tall box centred here,
+// standing on the ground.
 const Eigen::Vector3d kTargetCentre_W(-0.15, 0.45, 0.15);
 constexpr double kTargetRadius = 0.15;
+
+// Stanford Bunny, written by scripts/fetch_bunny.sh. In the file +Y is up and
+// the nose points along -X. Once stood on +Z, a 90 degree turn about +Z points
+// the nose along -Y, so the observer camera sees the face and both ears.
+constexpr char kBunnyPath[] = OFA_DATA_DIR "/bun_zipper.ply";
+constexpr double kBunnyYawDeg = 90.0;
+
+// Shown instead when the bunny file is missing.
 constexpr int kTargetRings = 32;
 constexpr int kTargetSegments = 48;
 const Eigen::Vector3d kCameraEye_W(0.95, -0.55, 1.05);
 
 // 0.7 m square, 6 cm above the target. Covers both the target's top-view
-// footprint and its shadow on z = 0.36 as seen from the camera
-// (x in [-0.10, 0.27], y in [0.06, 0.41]), with at least 6 cm to spare.
+// footprint and its shadow on z = 0.36 as seen from the camera, with at least
+// 4.5 cm to spare. Shadows: bunny x in [-0.15, 0.29], y in [0.04, 0.37];
+// sphere x in [-0.10, 0.27], y in [0.06, 0.41].
 const Eigen::Vector3d kMembraneOrigin_W(-0.36, -0.02, 0.36);
 constexpr double kMembraneSide = 0.7;
 constexpr int kMembraneVerticesPerSide = 29;  // 2.5 cm spacing
 
-// Points spread over the target; a little under half end up facing the camera.
+// Points spread over the target; about 40 % of them end up as reference points.
 constexpr int kTargetSamples = 2000;
 constexpr unsigned kSampleSeed = 1;
 
@@ -184,7 +198,18 @@ void MainWindow::addWorldAxes() {
 }
 
 void MainWindow::addTarget() {
-  target_ = geometry::makeSphereMesh(kTargetCentre_W, kTargetRadius, kTargetRings, kTargetSegments);
+  if (const auto bunny = viz::readPlyMesh(kBunnyPath)) {
+    const Eigen::Matrix3d R =
+        (Eigen::AngleAxisd(vtkMath::RadiansFromDegrees(kBunnyYawDeg), Eigen::Vector3d::UnitZ()) *
+         Eigen::AngleAxisd(vtkMath::Pi() / 2, Eigen::Vector3d::UnitX()))
+            .toRotationMatrix();
+    const Eigen::Vector3d base_W = kTargetCentre_W - kTargetRadius * Eigen::Vector3d::UnitZ();
+    target_ = geometry::placeUpright(*bunny, R, 2.0 * kTargetRadius, base_W);
+  } else {
+    qWarning("Cannot read %s, so the target is a sphere. Run scripts/fetch_bunny.sh.", kBunnyPath);
+    target_ =
+        geometry::makeSphereMesh(kTargetCentre_W, kTargetRadius, kTargetRings, kTargetSegments);
+  }
 
   // Shared vertex normals for smooth shading. Only the drawing changes; the
   // visibility computation keeps using target_.
