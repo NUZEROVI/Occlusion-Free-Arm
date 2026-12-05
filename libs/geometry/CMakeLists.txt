@@ -4,6 +4,7 @@ ofa_add_library(geometry
     src/pose.cpp
     src/grid_mesh.cpp
     src/ray_triangle.cpp
+    src/sphere_mesh.cpp
   PUBLIC_DEPS
     Eigen3::Eigen
 )
@@ -13,6 +14,7 @@ ofa_add_test(geometry
     tests/test_pose.cpp
     tests/test_grid_mesh.cpp
     tests/test_ray_triangle.cpp
+    tests/test_sphere_mesh.cpp
   DEPS
     ofa::geometry
 )
