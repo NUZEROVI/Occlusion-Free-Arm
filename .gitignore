@@ -22,4 +22,5 @@ CMakeUserPresets.json
 CLAUDE.md
 NOTES.md
 PROGRESS.md
+docs/ARCHITECTURE.md
 .claude/
