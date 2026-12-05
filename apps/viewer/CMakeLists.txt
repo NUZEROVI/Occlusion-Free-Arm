@@ -18,6 +18,7 @@ target_link_libraries(ofa_viewer
     VTK::RenderingAnnotation
     VTK::RenderingFreeType
     VTK::InteractionStyle
+    VTK::FiltersCore
     VTK::FiltersSources
 )
 
