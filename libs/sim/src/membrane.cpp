@@ -71,8 +71,8 @@ void Membrane::follow(const geometry::Pose& T_W_G) {
   // Where a point fixed to the gripper at the grasp has been carried to.
   const geometry::Pose carried = T_W_G * T_G_W_atGrasp_;
   for (std::size_t i = 0; i < mesh_.vertices.size(); ++i) {
-    const Eigen::Vector3d& p = atGrasp_W_[i];
-    mesh_.vertices[i] = p + weight_[i] * (carried * p - p);
+    const Eigen::Vector3d& p_W = atGrasp_W_[i];
+    mesh_.vertices[i] = p_W + weight_[i] * (carried * p_W - p_W);
   }
 }
 

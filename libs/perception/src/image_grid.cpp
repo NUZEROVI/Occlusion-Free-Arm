@@ -64,8 +64,8 @@ ImageGrid::ImageGrid(const geometry::Pose& T_C_W, const std::vector<Eigen::Vecto
   for (int m = 0; m < static_cast<int>(occluders.size()); ++m) {
     const geometry::TriangleMesh& mesh = *occluders[m];
     vertices_C.clear();
-    for (const Eigen::Vector3d& v : mesh.vertices) {
-      vertices_C.push_back(T_C_W * v);
+    for (const Eigen::Vector3d& v_W : mesh.vertices) {
+      vertices_C.push_back(T_C_W * v_W);
     }
     for (int t = 0; t < static_cast<int>(mesh.triangles.size()); ++t) {
       const auto& tri = mesh.triangles[t];

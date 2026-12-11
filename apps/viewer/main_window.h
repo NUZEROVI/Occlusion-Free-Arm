@@ -76,7 +76,7 @@ class MainWindow : public QMainWindow {
   sim::Membrane membrane_;
   geometry::Pose T_W_G_ = geometry::Pose::Identity();  // the gripper; moved by the keyboard
   // Fixed while the observer camera and the target stay where they are.
-  std::vector<Eigen::Vector3d> referencePoints_;
+  std::vector<Eigen::Vector3d> referencePoints_W_;
 
   vtkNew<vtkGenericOpenGLRenderWindow> renderWindow_;
   std::array<vtkNew<vtkRenderer>, kPaneCount> panes_;

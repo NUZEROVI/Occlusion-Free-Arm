@@ -81,11 +81,11 @@ constexpr double kOutOfReachColour[3] = {0.82, 0.83, 0.88};
 constexpr double kSideViewDistance = 0.6;
 
 // The scripted demo for --record. Each step moves the gripper along
-// `direction` (in W; zero to wait) at kGripperSpeed; where marked, Space is
+// `direction_W` (zero to wait) at kGripperSpeed; where marked, Space is
 // pressed at the start of the step. The gripper leaves the observer camera's
 // view while pulling, so a release would not show.
 struct DemoStep {
-  Eigen::Vector3d direction;
+  Eigen::Vector3d direction_W;
   double seconds;
   bool pressSpaceFirst;
 };
@@ -173,18 +173,16 @@ Eigen::Vector3d moveDirection(int key) {
   }
 }
 
-void orbitFrom(vtkRenderer* pane, const Eigen::Vector3d& direction,
-               const Eigen::Vector3d& viewUp) {
+void orbitFrom(vtkRenderer* pane, const Eigen::Vector3d& direction_W,
+               const Eigen::Vector3d& viewUp_W) {
   vtkCamera* camera = pane->GetActiveCamera();
   camera->SetFocalPoint(0.0, 0.0, 0.0);
-  camera->SetPosition(direction.normalized().data());
-  camera->SetViewUp(viewUp.data());
+  camera->SetPosition(direction_W.normalized().data());
+  camera->SetViewUp(viewUp_W.data());
   pane->ResetCamera(kViewBounds);   // keeps the direction
   pane->ResetCameraClippingRange();  // from all props, not just kViewBounds
 }
 
-// Puts the pane's view camera at the observer camera. Dragging in the pane
-// moves only the view; the observer camera itself never moves.
 // Looks along +Y at `focus_W`, Z up.
 void lookAlongYAt(vtkRenderer* pane, const Eigen::Vector3d& focus_W) {
   vtkCamera* camera = pane->GetActiveCamera();
@@ -197,25 +195,27 @@ void lookAlongYAt(vtkRenderer* pane, const Eigen::Vector3d& focus_W) {
 // Moves the pane's camera by `by_W`, keeping its direction and zoom.
 void shiftCamera(vtkRenderer* pane, const Eigen::Vector3d& by_W) {
   vtkCamera* camera = pane->GetActiveCamera();
-  Eigen::Vector3d position;
-  Eigen::Vector3d focus;
-  camera->GetPosition(position.data());
-  camera->GetFocalPoint(focus.data());
-  camera->SetPosition((position + by_W).eval().data());
-  camera->SetFocalPoint((focus + by_W).eval().data());
+  Eigen::Vector3d position_W;
+  Eigen::Vector3d focus_W;
+  camera->GetPosition(position_W.data());
+  camera->GetFocalPoint(focus_W.data());
+  camera->SetPosition((position_W + by_W).eval().data());
+  camera->SetFocalPoint((focus_W + by_W).eval().data());
 }
 
+// Puts the pane's view camera at the observer camera. Dragging in the pane
+// moves only the view; the observer camera itself never moves.
 void lookThrough(vtkRenderer* pane, const perception::ObserverCamera& observer) {
-  const Eigen::Vector3d eye = observer.T_W_C.translation();
-  const Eigen::Vector3d forward = observer.T_W_C.linear().col(2);  // +Z_C
-  const Eigen::Vector3d down = observer.T_W_C.linear().col(1);     // +Y_C, image down
+  const Eigen::Vector3d eye_W = observer.T_W_C.translation();
+  const Eigen::Vector3d zC_W = observer.T_W_C.linear().col(2);
+  const Eigen::Vector3d yC_W = observer.T_W_C.linear().col(1);  // image down
   // Focus at the target's depth so that dragging orbits around the target.
-  const Eigen::Vector3d focus = eye + (kTargetCentre_W - eye).dot(forward) * forward;
+  const Eigen::Vector3d focus_W = eye_W + (kTargetCentre_W - eye_W).dot(zC_W) * zC_W;
 
   vtkCamera* camera = pane->GetActiveCamera();
-  camera->SetPosition(eye.data());
-  camera->SetFocalPoint(focus.data());
-  camera->SetViewUp((-down).eval().data());
+  camera->SetPosition(eye_W.data());
+  camera->SetFocalPoint(focus_W.data());
+  camera->SetViewUp((-yC_W).eval().data());
   // Both are vertical angles; the horizontal extent follows the pane's shape.
   camera->SetViewAngle(vtkMath::DegreesFromRadians(observer.verticalFovRad));
   pane->ResetCameraClippingRange();
@@ -318,12 +318,13 @@ void MainWindow::addWorldAxes() {
 
 void MainWindow::addTarget() {
   if (const auto bunny = viz::readPlyMesh(kBunnyPath)) {
-    const Eigen::Matrix3d R =
+    // O is the frame the PLY file is written in.
+    const Eigen::Matrix3d R_W_O =
         (Eigen::AngleAxisd(vtkMath::RadiansFromDegrees(kBunnyYawDeg), Eigen::Vector3d::UnitZ()) *
          Eigen::AngleAxisd(vtkMath::Pi() / 2, Eigen::Vector3d::UnitX()))
             .toRotationMatrix();
     const Eigen::Vector3d base_W = kTargetCentre_W - kTargetRadius * Eigen::Vector3d::UnitZ();
-    target_ = geometry::placeUpright(*bunny, R, 2.0 * kTargetRadius, base_W);
+    target_ = geometry::placeUpright(*bunny, R_W_O, 2.0 * kTargetRadius, base_W);
   } else {
     qWarning("Cannot read %s, so the target is a sphere. Run scripts/fetch_bunny.sh.", kBunnyPath);
     target_ =
@@ -398,7 +399,7 @@ void MainWindow::addObserverCamera() {
 }
 
 void MainWindow::setUpVisibility() {
-  referencePoints_ = perception::selectReferencePoints(
+  referencePoints_W_ = perception::selectReferencePoints(
       observerCamera_, target_, perception::sampleSurface(target_, kTargetSamples, kSampleSeed));
 
   ratioColours_->SetHueRange(0.0, 1.0 / 3.0);  // red at 0, green at 1
@@ -436,7 +437,7 @@ void MainWindow::setUpVisibility() {
 
 void MainWindow::updateVisibility() {
   const perception::Visibility visibility =
-      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_.mesh()});
+      perception::measureVisibility(observerCamera_, referencePoints_W_, {&membrane_.mesh()});
 
   double rgb[3];
   ratioColours_->GetColor(visibility.ratio(), rgb);
@@ -444,11 +445,11 @@ void MainWindow::updateVisibility() {
 
   char text[96];
   std::snprintf(text, sizeof text, "Visible %.1f %%  (%d of %zu points)",
-                100.0 * visibility.ratio(), visibility.clearCount, referencePoints_.size());
+                100.0 * visibility.ratio(), visibility.clearCount, referencePoints_W_.size());
   ratioText_->SetText(vtkCornerAnnotation::LowerLeft, text);
 
   sightLinesMapper_->SetInputData(viz::makeSightLines(observerCamera_.T_W_C.translation(),
-                                                      referencePoints_, visibility.clear));
+                                                      referencePoints_W_, visibility.clear));
 }
 
 void MainWindow::createToolBar() {
@@ -575,14 +576,14 @@ void MainWindow::stepGripper() {
   // Distance from elapsed time, so the speed does not depend on the frame rate.
   const double dt = std::min(1e-9 * sinceLastStep_.nsecsElapsed(), kLongestStepS);
   sinceLastStep_.restart();
-  Eigen::Vector3d direction = Eigen::Vector3d::Zero();
+  Eigen::Vector3d direction_W = Eigen::Vector3d::Zero();
   for (int key : heldKeys_) {
-    direction += moveDirection(key);
+    direction_W += moveDirection(key);
   }
-  if (direction.isZero()) {
+  if (direction_W.isZero()) {
     return;  // opposite keys cancel
   }
-  moveGripper(kGripperSpeed * dt * direction.normalized());
+  moveGripper(kGripperSpeed * dt * direction_W.normalized());
   renderWindow_->Render();
 }
 
@@ -629,8 +630,8 @@ bool MainWindow::recordDemo(const QString& dir, RecordView view) {
     }
     const long frames = std::lround(step.seconds * kDemoFps);
     for (long k = 0; k < frames; ++k) {
-      if (!step.direction.isZero()) {
-        moveGripper(kGripperSpeed * stepS * step.direction.normalized());
+      if (!step.direction_W.isZero()) {
+        moveGripper(kGripperSpeed * stepS * step.direction_W.normalized());
       }
       renderWindow_->Render();
 
@@ -653,7 +654,7 @@ bool MainWindow::recordDemo(const QString& dir, RecordView view) {
   }
 
   const perception::Visibility visibility =
-      perception::measureVisibility(observerCamera_, referencePoints_, {&membrane_.mesh()});
+      perception::measureVisibility(observerCamera_, referencePoints_W_, {&membrane_.mesh()});
   std::printf("Wrote %d frames (%.1f per second) to %s; visible %.1f %% at the end\n", frame,
               kDemoFps, qPrintable(out.absolutePath()), 100.0 * visibility.ratio());
   return true;

@@ -4,22 +4,22 @@
 
 namespace ofa::geometry {
 
-Pose lookAt(const Eigen::Vector3d& eye,
-            const Eigen::Vector3d& target,
-            const Eigen::Vector3d& up) {
-  const Eigen::Vector3d zAxis = (target - eye).normalized();
+Pose lookAt(const Eigen::Vector3d& eye_W,
+            const Eigen::Vector3d& target_W,
+            const Eigen::Vector3d& up_W) {
+  const Eigen::Vector3d zC_W = (target_W - eye_W).normalized();
 
-  const Eigen::Vector3d right = zAxis.cross(up);
-  assert(right.norm() > 1e-9 && "lookAt: view direction is parallel to up");
-  const Eigen::Vector3d xAxis = right.normalized();
+  const Eigen::Vector3d right_W = zC_W.cross(up_W);
+  assert(right_W.norm() > 1e-9 && "lookAt: view direction is parallel to up");
+  const Eigen::Vector3d xC_W = right_W.normalized();
 
-  const Eigen::Vector3d yAxis = zAxis.cross(xAxis);  // already unit length
+  const Eigen::Vector3d yC_W = zC_W.cross(xC_W);  // already unit length
 
   Pose T_W_C = Pose::Identity();
-  T_W_C.linear().col(0) = xAxis;
-  T_W_C.linear().col(1) = yAxis;
-  T_W_C.linear().col(2) = zAxis;
-  T_W_C.translation() = eye;
+  T_W_C.linear().col(0) = xC_W;
+  T_W_C.linear().col(1) = yC_W;
+  T_W_C.linear().col(2) = zC_W;
+  T_W_C.translation() = eye_W;
   return T_W_C;
 }
 
